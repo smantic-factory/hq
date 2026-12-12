@@ -25,3 +25,9 @@ jobs:
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+      - name: comments
+        run: .github/scripts/check-comments
+      - name: deadcode
+        run: |
+          dead=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test ./...)
+          [ -z "$dead" ] || { echo "$dead"; exit 1; }

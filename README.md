@@ -734,9 +734,11 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 ## Test
 
 ```sh
-go vet ./... && go test -race ./... && golangci-lint run ./...
+go vet ./... && go test -race ./... && golangci-lint run ./... && .github/scripts/check-comments
 ```
 
 The tests drive `hq.Run` and its HTTP interface the way a worker's hooks and a phone do. The ones for another machine start Temporal's development server, which the SDK downloads on first use.
 
 On GitHub, each pull request and each push to `main` runs `golangci-lint` with the version the image has. The workflow is `.github/workflows/lint.yml`.
+
+The same workflow runs `.github/scripts/check-comments`, which fails on a comment over two lines or one naming a ticket, and `deadcode -test ./...`, which fails on a function nothing reaches.
