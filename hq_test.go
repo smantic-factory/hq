@@ -380,9 +380,8 @@ func fakes(t *testing.T, ordering, summing, reading, listing bool) (<-chan turn,
 		fake.Close()
 	})
 	bin := t.TempDir()
-	// The script hands the run to the test: its flags and directory as headers, the prompt as the body.
-	// Like the real one it has a child of its own, and it leaves a marker once it has been told to stop.
-	// What the test prints as exit:<status> on its first line ends the run with that status and the rest on stderr.
+	// The script hands the test its flags and directory as headers and the prompt as the body, has a child as the real
+	// one does, and marks when told to stop. A reply of exit:<status> ends it with that status and the rest on stderr.
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+
 		`out="$0.$$"`+"\n"+
 		`trap 'touch "$0.stopped"; rm -f "$out"; exit 143' TERM`+"\n"+
@@ -561,13 +560,8 @@ func origin(t *testing.T, repo, url string) string {
 // pullRequest is the address the fake gh gives every pull request it opens.
 const pullRequest = "https://github.com/acme/greet/pull/1"
 
-// github puts a fake gh first on PATH. It writes each call's arguments, one line per call, to <bare>/gh.calls.
-// A test steers it with files in bare. The commit has one Actions run, 7, unless gh.runs lists others;
-// gh.conclusion is how it ended (success otherwise) and gh.log what --log-failed prints; gh.unreadable makes
-// run watch fail with what it holds, and gh.offline makes that many calls of it find GitHub out of reach; gh.refused makes pr merge fail, and gh.clash makes the next one point main at the commit it names and fail as GitHub does on a conflict. gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
-// gh.token is the GH_TOKEN its last call was started with. Every run is of workflow 11, and gh.base is how the latest run of it on another commit ended, with no run there unless it is given.
-// gh.moves lists commits already in bare, one a line: each run watch points main at the next, as another merge would, and one marked unstarted empties gh.runs too.
-// gh.methods is whether the repository allows a merge commit, a squash and a rebase, as repo view prints it; all three otherwise.
+// github puts a fake gh first on PATH, which adds each call's arguments as a line to <bare>/gh.calls and its GH_TOKEN
+// to gh.token. A test steers it with the gh.* files in bare, each described where the script reads it.
 func github(t *testing.T, bare string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -576,14 +570,23 @@ func github(t *testing.T, bare string) {
 		`echo "$*" >> "$at.calls"`+"\n"+
 		`echo "$GH_TOKEN" > "$at.token"`+"\n"+
 		`case "$1 $2" in`+"\n"+
+		// gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
 		`"pr view") cat "$at.state.${3#hq/}" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;;`+"\n"+
 		`"pr create") cat > "$at.body"; echo "OPEN `+pullRequest+`" > "$at.state.${4#hq/}"; echo `+pullRequest+` ;;`+"\n"+
+		// gh.runs lists the commit's Actions runs, 7 otherwise; gh.base is how the latest run of workflow 11 on another
+		// commit ended, with no run there unless it is given.
 		`"run list") case "$*" in *--workflow*) cat "$at.base" 2>/dev/null ;; *) cat "$at.runs" 2>/dev/null || echo 7 ;; esac ;;`+"\n"+
+		// gh.moves lists commits already in bare: each watch points main at the next, as another merge would, and one
+		// marked unstarted empties gh.runs too.
 		`"run watch") if [ -s "$at.moves" ]; then line=$(head -n 1 "$at.moves"); git --git-dir="`+bare+`" update-ref refs/heads/main "${line%% *}"; tail -n +2 "$at.moves" > "$at.moves.next"; mv "$at.moves.next" "$at.moves"; case "$line" in *" unstarted") : > "$at.runs" ;; esac; fi`+"\n"+
+		// gh.offline makes that many watches find GitHub out of reach; gh.unreadable makes one fail with what it holds.
 		`if [ -s "$at.offline" ]; then n=$(cat "$at.offline"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$at.offline"; printf "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n" >&2; exit 1; fi; fi`+"\n"+
 		`if [ -f "$at.unreadable" ]; then cat "$at.unreadable" >&2; exit 1; fi ;;`+"\n"+
+		// gh.conclusion is how the run ended, success otherwise, and gh.log what --log-failed prints.
 		`"run view") case "$*" in *--log-failed*) cat "$at.log" ;; *workflowDatabaseId*) echo 11 ;; *) cat "$at.conclusion" 2>/dev/null || echo success ;; esac ;;`+"\n"+
+		// gh.methods says whether a merge commit, a squash and a rebase are allowed, as repo view prints it.
 		`"repo view") cat "$at.methods" 2>/dev/null || echo "true true true" ;;`+"\n"+
+		// gh.clash points main at the commit it names and fails the merge as GitHub does on a conflict; gh.refused fails it.
 		`"pr merge") if [ -f "$at.clash" ]; then git --git-dir="`+bare+`" update-ref refs/heads/main "$(cat "$at.clash")"; rm "$at.clash"; echo "X Pull request acme/greet#1 is not mergeable: the merge commit cannot be cleanly created." >&2; exit 1; fi`+"\n"+
 		`if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.${3#hq/}" ;;`+"\n"+
 		"esac\n"), 0o700))

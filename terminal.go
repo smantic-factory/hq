@@ -486,7 +486,7 @@ func (c *console) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return c, c.answer(message)
 		case adding:
 			return c, c.add(message)
-		default:
+		case browsing:
 			return c, c.browse(message)
 		}
 	}
@@ -554,6 +554,8 @@ func (c *console) choices() []string {
 func (c *console) answer(key tea.KeyMsg) tea.Cmd {
 	choices := c.choices()
 	typing := choices[c.row] == typedAnswer
+	// Every other key types into the answer box, when it is open.
+	//exhaustive:ignore
 	switch key.Type {
 	case tea.KeyEsc:
 		c.mode = browsing
@@ -603,6 +605,8 @@ func (c *console) answer(key tea.KeyMsg) tea.Cmd {
 
 // add fills in the new-task form, and sends it from its repository box.
 func (c *console) add(key tea.KeyMsg) tea.Cmd {
+	// Every other key types into the box that has focus.
+	//exhaustive:ignore
 	switch key.Type {
 	case tea.KeyEsc:
 		c.mode = browsing
@@ -683,8 +687,10 @@ func (c *console) View() string {
 	screen := lipgloss.JoinHorizontal(lipgloss.Top,
 		pane.Width(left).Height(inner).Render(strings.Join(list[:min(len(list), inner)], "\n")),
 		pane.Width(right).Height(inner).Render(strings.Join(lines, "\n")))
-	help := "↑↓ choose · enter answer · n new task · pgup/pgdn scroll · r reload · q quit"
+	var help string
 	switch c.mode {
+	case browsing:
+		help = "↑↓ choose · enter answer · n new task · pgup/pgdn scroll · r reload · q quit"
 	case answering:
 		help = "↑↓ choose · enter send · esc back"
 	case adding:

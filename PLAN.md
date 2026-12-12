@@ -191,6 +191,11 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 - "Tasks are stuck because I disabled merge commits on main, we can only squash and merge". Asked whether `hq` should always squash or check what each repository allows, he chose: "Check what the repo allows and use that". `hq` reads the repository's merge methods before each merge and uses one it allows.
 
+2026-12-12:
+
+- "Can we build some of our commandments into linters ci checks or hooks?" He approved checks for the commandments a machine can check, with every existing violation fixed. `.golangci.yml` adds testpackage, exhaustive, nilerr, and forbidigo on tests for `time.Sleep`, `t.Log` and asserts on error messages; CI adds `deadcode` and `.github/scripts/check-comments`.
+- Asked whether hq's rule to use `require.ErrorContains` or commandment 19 wins, he chose commandment 19: a test asserts the error with `require.ErrorIs` or `require.ErrorAs`, never its message.
+
 ## Status
 
 A row of this table changes only when its phase's state changes, such as from Started to Built. What a task adds inside a phase is a new line in that phase's section under Next phases. What a task adds outside the phases is a new line at the end of "Built beyond the first plan" below.
@@ -271,6 +276,7 @@ One line for each piece. A new piece is a new line at the end.
 - A decision card links its task's own pull request while it is open
 - A pull request merged by a method its repository allows, read with `gh repo view` before each merge, so a repository that allows only squash merges still merges
 - A merge GitHub refuses for a conflict, after the orchestrator's or his Accept, merges `origin`'s branch into the work again with no card: a clash goes to the worker, and a clean merge is pushed, checked and merged. The webhook covers only work waiting on its card
+- CI checks the commandments a machine can: the new lints in `.golangci.yml`, `deadcode`, and comments of two lines at most with no ticket references
 
 ### Tests
 

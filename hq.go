@@ -1497,7 +1497,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 	// One that hq has held back for a limit was read before it was held: only hq gives such a task a start time.
 	_, missing := j.limited(ctx, gitTimeout, j.task.Machine, "", "", "test", "-e", filepath.Join(j.tree, ".git"))
 	if missing == nil || ctx.Err() != nil || j.task.Session != "" || j.task.Unblocks != "" || !j.task.Start.IsZero() {
-		return j.at, false, nil
+		return j.at, false, nil //nolint:nilerr // a work tree not made yet is an answer, not a failure
 	}
 	j.site.mu.Lock()
 	document, exchanges, _ := j.site.said()
@@ -1528,7 +1528,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 			return j.at, true, ctx.Err()
 		}
 	case err != nil:
-		return position{
+		return position{ //nolint:nilerr // the failure is reported to the user in the position
 			Phase: waiting, By: device, Turn: j.at.Turn, Kind: failure,
 			Report:  "The orchestrator could not read the task before its worker started: " + err.Error(),
 			Options: []string{retry}, Cause: toolFailed,
@@ -2876,9 +2876,8 @@ func (m *merge) forward(ctx context.Context) string {
 	if err == nil {
 		return ""
 	}
-	// A push origin refused, or a fast-forward refused before any push, runs again when the branch it went onto moved.
-	// Once the push has gone through, origin holds the work, and a second pass would land it twice.
-	// A branch that cannot be read is no sign that it moved: the refusal stands.
+	// A refused push or fast-forward runs again once its branch moved; after the push went through, a second pass would
+	// land the work twice. A branch that cannot be read is no sign that it moved, so the refusal stands.
 	now, unread := m.git(ctx, m.task.Dir, "rev-parse", "HEAD")
 	if m.pushing {
 		var listed string
