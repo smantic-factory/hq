@@ -1483,12 +1483,13 @@ func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 			offered = append(offered, project{dir, cmp.Or(named(tasks, dir), dir)})
 		}
 	}
-	// Then the user's own repositories on GitHub, less those already cloned here.
+	// Then the GitHub repositories its login owns or is a collaborator on, less those already cloned here.
 	// One gh cannot list leaves the list as it was.
 	waited, stop := context.WithTimeout(r.Context(), unanswered)
 	listed, err := s.run(
 		waited, "", "", "", "",
-		"gh", "api", "--cache", listing, "--paginate", "user/repos?affiliation=owner&per_page=100", "--jq", ".[].full_name",
+		"gh", "api", "--cache", listing, "--paginate", "user/repos?affiliation=owner,collaborator&per_page=100",
+		"--jq", ".[].full_name",
 	)
 	stop()
 	var github []string
