@@ -430,7 +430,7 @@ Open before the runner is built:
 
 His decisions of 2026-12-20, in this order. Each step is proven on ripper with a real worker in a real repository.
 
-- **The machine account.** The Tasks page lists the repositories its login is a collaborator on, and `hq`'s token in the cluster becomes `smantic-factory`'s, from Bitwarden.
+- **The machine account.** Started: the Tasks page lists the repositories its login is a collaborator on. Left: `hq`'s token in the cluster becomes `smantic-factory`'s, from Bitwarden.
 - **goals.md.** Each repository keeps a goals.md at its root: each goal in his words, and a check that passes once it is met, or criteria the judge holds work to where no command fits. `hq` reads it from the default branch at each round, works each goal in rounds until its check passes, and follows edits to the file. A change to the file that `hq` drafts lands only on his tap.
 - **Budgets with a recommendation** for each goal and task, under the repository's share. A spent budget stops the work and asks him for more, with a recommendation. The orchestrator's turns for a goal count against it.
 - **The rules rounds run under.** No give-up after three send-backs. His Accept stands when the judge finds resolved work still faithful to his ask. The judge reads his principles. Work is judged before it is pushed (Risk 4). Every check on a commit counts, not only Actions runs.
@@ -450,7 +450,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 
 Claude made these. They are his to overrule. A new call is a new line at the end.
 
-- The Tasks page lists only the GitHub repositories he owns, not those of organizations or others he can push to. A pick is cloned into `<store>/repos` on `hq`'s own machine and into `~/<owner>/<name>` on another, and a clone he made elsewhere is not matched to its entry in the list.
+- The Tasks page lists the GitHub repositories its login owns or is a collaborator on, not those of organizations. A pick is cloned into `<store>/repos` on `hq`'s own machine and into `~/<owner>/<name>` on another, and a clone he made elsewhere is not matched to its entry in the list.
 
 - A pull request is merged with a merge commit when the repository allows one, else squashed, else rebased.
 - On his Accept, a repository on GitHub with no checks on a pull request opened at the worker's report merges at once. The orchestrator needs a run that passed.
