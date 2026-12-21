@@ -245,10 +245,10 @@ What is different for such a task:
 | The worker | The orchestrator | You get a card when |
 |---|---|---|
 | asks a question | answers it with one of the worker's own options, if a principle of yours or what you wrote for the task settles it | it has any doubt, the quote it gives is not word for word yours, or you have stated no principle |
-| says it is finished | merges the work, in any language, if a judge finds the diff does what you asked, adds nothing else and is low risk, and its tests pass. The tests are the project's own: the pull request's GitHub Actions checks. `hq` waits for at least one run to pass and none to fail, then merges the pull request | there is no test to run: the repository is not on GitHub or has no Actions workflow; no run passed; a link, a program, a hidden file, a principle or the goals changed; the judge calls work that does what you asked risky, cannot tell from the diff, or gives no full verdict; the work could not be pushed; GitHub refuses the merge for a reason other than a conflict; the checks do not finish in 30 minutes; or the worker has been sent back three times in a row |
-| finishes work whose pull request checks fail | sends the failed checks back to the worker, with no card, whether the orchestrator or you accepted it, unless the same check fails on your branch too. Work merges only once its checks pass | the same check fails on your branch too, or that has happened three times in a row since you last replied. Accept on that card waits for the checks again |
-| finishes work that conflicts with what your branch gained meanwhile | leaves the merge open in the worktree and sends the worker back to resolve it, with no card, whether the orchestrator or you accepted it; the resolved work is then tested and judged like any other, except that after your Accept the judge reads only the resolution | that has happened three times in a row since you last replied, or the merge brought in a commit of yours that `origin` does not have |
-| leaves a file uncommitted, part of the ask undone or something extra in | sends the finding back to the worker as its next turn, with no card, even when the judge also calls the work risky | that has happened three times in a row since you last replied |
+| says it is finished | merges the work, in any language, if a judge finds the diff does what you asked, adds nothing else and is low risk, and its tests pass. The tests are the project's own: the pull request's GitHub Actions checks. `hq` waits for at least one run to pass and none to fail, then merges the pull request | there is no test to run: the repository is not on GitHub or has no Actions workflow; no run passed; a link, a program, a hidden file, a principle or the goals changed; the judge calls work that does what you asked risky, cannot tell from the diff, or gives no full verdict; the work could not be pushed; GitHub refuses the merge for a reason other than a conflict; the checks do not finish in 30 minutes; or the worker has been sent back three times in a row and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
+| finishes work whose pull request checks fail | sends the failed checks back to the worker, with no card, whether the orchestrator or you accepted it, unless the same check fails on your branch too. Work merges only once its checks pass | the same check fails on your branch too, or that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)). Accept on that card waits for the checks again |
+| finishes work that conflicts with what your branch gained meanwhile | leaves the merge open in the worktree and sends the worker back to resolve it, with no card, whether the orchestrator or you accepted it; the resolved work is then tested and judged like any other, except that after your Accept the judge reads only the resolution | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)), or the merge brought in a commit of yours that `origin` does not have |
+| leaves a file uncommitted, part of the ask undone or something extra in | sends the finding back to the worker as its next turn, with no card, even when the judge also calls the work risky | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
 
 Every answer, every merge and every send-back it makes is on the Log page marked `orchestrator`, with the question or the report, its answer, your words it quoted, the files changed and the judge's reason. A decision it cannot write to the log, it does not make. A card it leaves to you says why.
 
@@ -346,7 +346,7 @@ On each push to a branch, `hq` looks at every task on that repository whose fini
 - With no conflict, the work and the card stay as they were.
 - With a conflict, it leaves the merge open in the worktree and sends that task's worker the files that clash, as its next turn. The card goes, and the Log page shows the send-back with the cause `conflict`. The resolved work is then tested and judged like any other.
 - A delivery whose signature does not match the secret is refused. A signed one can only have `hq` look for a conflict, so a worker that read the secret could do no more than that.
-- Work whose worker left files uncommitted, or that was sent back three times in a row since you last replied, is left on its card.
+- Work whose worker left files uncommitted, or that was sent back three times in a row since you last replied, is left as it is.
 
 ### Who is working
 
@@ -578,6 +578,20 @@ A conflict in step 1 is the one exception. `hq` leaves the merge open in the wor
 - Your Accept still holds once the worker has resolved a conflict it found. If the worker's commits since your Accept change only the files `hq` named as conflicting, the judge reads only the resolution: the diff from git's merge of the work you accepted, with each conflict marked, to the resolved work. If it finds the resolution keeps both sides, undoes nothing of your branch and adds nothing else, the work merges once its checks pass, with no new card. The rules on links, programs, hidden files, principles and goals, and on work with no Actions workflow, still apply.
 - If the worker changed any other file since your Accept, you get the review card again, and its text names those files. A judge that cannot tell from the diff, or calls the resolution risky, brings the card back too. One that finds the resolution wrong sends it back to the worker, as for any judged work.
 
+### Work sent back three times in a row
+
+Work is not given up on after three send-backs. When the orchestrator would send work back a fourth time in a row since you last replied, it adds a task that fixes `hq`'s process instead, so that work like it can pass: the rules `hq` gives its agents, which are in `hq`'s own source, or a project's `CLAUDE.md`, tests or tooling. The orchestrator is shown your words for the work and why it would go back, as data, and picks a repository an earlier task has used.
+
+1. The new task goes first in the order, is never held, and is marked "to fix hq's process for #1" on the Tasks page.
+2. The work waits on it with no card, and its worker gets no turn.
+3. Once the task merges, the worker is sent the finding it was held back from, with its advice. The Log page shows that send-back.
+4. If the work would be sent back again after that, it is your card. No second task is made for it.
+5. If the task is canceled, the work is your card.
+6. A task made this way that is itself sent back three times in a row is your card. It gets no task of its own.
+7. When the orchestrator writes no task, or the work already had a task to unblock it, the work is your card at once.
+
+The judge reads the new task against what you wrote for the work it is for, and it merges under the same rules as any other task.
+
 ### Order
 
 `hq` puts no cap on how many workers run at once: every open task that waits on nothing has its worker, so the only limits are the machine's and the Claude account's. The orchestrator's order is the order of the Tasks page and of workers' cards on the Queue, and of the tasks it holds back in one repository. The orchestrator sets the order again whenever you send it a message and whenever a task is added from the form while another is open; say what is urgent, or state it as a principle.
@@ -694,6 +708,9 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - Work is merged into whatever branch is checked out in the repository at that moment, which may not be the branch the task started from. The card's file list is made against that branch.
 - A task made to unblock work fixes the repository, not the `hq` that is running or the machine. A fix to `hq` itself takes effect only once it is deployed, so the blocked work may stop the same way again and come to you. A login that ran out or a full disk has no task that puts it right, so the orchestrator adds none and the card is yours.
 - A task to unblock work is made only for work on `hq`'s own machine.
+- Work on another machine gets no task to fix `hq`'s process. It is your card after three send-backs in a row.
+- A task that fixes `hq`'s own source helps the waiting work only once `hq` is deployed again. Until then the worker's next try runs under the old rules, and it may come to you.
+- Each piece of work gets one task made for it at most, to unblock it or to fix `hq`'s process.
 - Only a failed worker's turn or a stopped merge gets such a task. A failed push, a push notification that does not send, or Temporal being down does not.
 - Which tasks would change the same code is the orchestrator's guess from their text. Two it lets run side by side can still clash, and the second to finish resolves the conflict.
 - A worker that resolves a conflict can still be sent back for a failing test your branch brought in, when that test passes on your branch alone, since its resolution may be the cause.

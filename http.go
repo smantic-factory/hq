@@ -781,7 +781,7 @@ func (s *server) tools(w http.ResponseWriter, r *http.Request) {
 	case call.Method == toolCall && call.Params.Name == "add_task":
 		reply["result"] = toolResult(
 			"Added. The task waits for the user's approval on a card, and no worker starts it before then.",
-			s.add(r.Context(), arguments.ID, arguments.Text, arguments.Dir, "", "", "", "", "", time.Time{}, true),
+			s.add(r.Context(), arguments.ID, arguments.Text, arguments.Dir, "", "", "", "", "", "", time.Time{}, true),
 		)
 	case call.Method == toolCall:
 		reply["error"] = fault{-32602, "unknown tool " + call.Params.Name}
@@ -1667,7 +1667,7 @@ func (s *server) assign(w http.ResponseWriter, r *http.Request) {
 		dir, err = s.folder(r.Context(), machine, dir)
 		if err == nil {
 			err = s.add(
-				r.Context(), r.PostForm.Get("id"), r.PostForm.Get("text"), dir, machine, "", "", "", "", time.Time{}, agent,
+				r.Context(), r.PostForm.Get("id"), r.PostForm.Get("text"), dir, machine, "", "", "", "", "", time.Time{}, agent,
 			)
 		}
 	}
@@ -1859,11 +1859,11 @@ func (s *server) budget(dir string) (allowance, error) {
 	return allowed, errors.Join(err, failed)
 }
 
-// add stores a task and starts its worker; a resent form adds nothing. moved names the task this one was moved from.
-// A task with a start gets no worker before it, and a pending one, added by an agent or moved, none until approved.
+// add stores a task and starts its worker; a resent form adds nothing. A task with a start gets no worker before it,
+// and a pending one none until approved. moved names a task moved from; cause, what a fix to hq's process is for.
 func (s *server) add(
 	ctx context.Context,
-	id, text, dir, machine, model, from, unblocks, moved string,
+	id, text, dir, machine, model, from, unblocks, cause, moved string,
 	start time.Time,
 	pending bool,
 ) error {
@@ -1891,6 +1891,7 @@ func (s *server) add(
 		Kind:     "task",
 		Session:  from,
 		Unblocks: unblocks,
+		Cause:    cause,
 		Moved:    moved,
 		Dir:      filepath.Clean(dir),
 		Machine:  machine,
@@ -2107,7 +2108,7 @@ func (s *server) orchestrate(ctx context.Context, from, message string) (string,
 			err = fmt.Errorf("no task has used %q yet; add the first one there with the form", task.Dir)
 		}
 		if err == nil {
-			err = s.add(limited, id, task.Text, task.Dir, "", task.Model, from, "", "", start, false)
+			err = s.add(limited, id, task.Text, task.Dir, "", task.Model, from, "", "", "", start, false)
 		}
 		if err != nil {
 			turn.Reply += "\nNot added: " + err.Error()
@@ -2202,7 +2203,9 @@ func (seen agenda) prompt(listed []string, message string) string {
 		if seen.waiting[id] {
 			state = "open, waiting on the user"
 		}
-		if task.Unblocks != "" {
+		if task.Unblocks != "" && task.Cause != "" {
+			state += ", to fix hq's process for #" + strconv.Itoa(slices.Index(listed, task.Unblocks)+1)
+		} else if task.Unblocks != "" {
 			state += ", to unblock #" + strconv.Itoa(slices.Index(listed, task.Unblocks)+1)
 		}
 		if seen.ahead[id] != "" {
@@ -2469,7 +2472,7 @@ func (s *server) take(ctx context.Context, offer entry, answer string) {
 	open := len(s.order)
 	s.mu.Unlock()
 	// As for a task from the form, one added beside another open task waits for the orchestrator to order them.
-	if s.add(ctx, offer.ID, text, offer.Dir, "", "", "", "", "", time.Time{}, false) == nil && open > 0 {
+	if s.add(ctx, offer.ID, text, offer.Dir, "", "", "", "", "", "", time.Time{}, false) == nil && open > 0 {
 		_, _, _ = s.orchestrate(ctx, "", "")
 	}
 }
@@ -2523,7 +2526,9 @@ func (s *server) round(ctx context.Context, dir string) {
 			}
 		}
 		// The next try starts from the last one's text, which holds the user's answers to the questions it was asked.
-		err = s.add(ctx, goalTask(dir, goal, tries), cmp.Or(last.Subject, goal), dir, "", "", "", "", "", time.Time{}, false)
+		err = s.add(
+			ctx, goalTask(dir, goal, tries), cmp.Or(last.Subject, goal), dir, "", "", "", "", "", "", time.Time{}, false,
+		)
 		if err == nil {
 			added++
 		}

@@ -3457,7 +3457,11 @@ func TestWorkItsWorkerCanPutRightGoesBackToIt(t *testing.T) {
 	}
 }
 
-func TestWorkSentBackThreeTimesInARowGoesToTheUser(t *testing.T) {
+// mending sends a greeting task's work back three times in a row for failed checks, then has the orchestrator add a task to fix hq's process.
+// It returns the agents, the site, the cookie, the bare repository and the ids of the task and the fix.
+func mending(t *testing.T) (<-chan turn, site, string, string, string, string) {
+	t.Helper()
+	identity(t)
 	turns := agents(t)
 	repo, bare := hub(t)
 	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.conclusion"), []byte("failure"), 0o600))
@@ -3471,19 +3475,80 @@ func TestWorkSentBackThreeTimesInARowGoesToTheUser(t *testing.T) {
 		next(t, turns).print <- typed(passed)
 		next(t, turns).print <- typed(greetingDone)
 	}
-
 	next(t, turns).print <- typed(passed)
 
-	fourth := waitForCard(t, started, cookie, "Not merged: the checks on the pull request did not pass")
+	// The turn has no tools, and reads the user's words and why the work would go back, marked as data.
+	asked := next(t, turns)
+	assert.Contains(t, asked.flags, "--tools\n\n")
+	assert.Contains(t, asked.flags, "hq adds one task that fixes its own process")
+	assert.True(t, strings.HasPrefix(asked.stdin, "What the user wrote:\n"+greetingTask+"\n\nDirectories you may add the task in:\n- "))
+	assert.Contains(t, asked.stdin, "Not merged: the checks on the pull request did not pass")
+	asked.print <- typed(`{"text":"Tell workers how to read a failed check","dir":"` + repo + `"}`)
+	require.Eventually(t, func() bool { return fixFor(t, started, id) != "" }, patience, tick)
+	return turns, started, cookie, bare, id, fixFor(t, started, id)
+}
+
+func TestWorkSentBackThreeTimesInARowWaitsWithNoCardOnATaskThatFixesHqsProcess(t *testing.T) {
+	turns, started, cookie, bare, id, fix := mending(t)
+	stored, err := os.ReadFile(filepath.Join(started.store, "tasks", fix+".md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(stored), "cause: checks\n")
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>to fix hq's process for #1</span>")
+	worker := begin(t, turns, fix)
+	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+	assert.Equal(t, 3, strings.Count(page(started, cookie, "/log").body, "Sent back to the worker"))
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.conclusion"), []byte("success"), 0o600))
+	commit(t, worker.dir, "advice.md", "Read a failed check from its first error.\n")
+	worker.print <- typed(greetingDone)
+
+	// The fix is judged by what the user wrote for the work it is for.
+	judge := next(t, turns)
+	assert.True(t, strings.HasPrefix(judge.stdin, "What the user wrote:\n"+greetingTask+"\n\nThe task the orchestrator made to fix hq's process for that work, which hq sent back three times in a row:\nTell workers how to read a failed check\n"))
+	judge.print <- typed(passed)
+
+	// Once it merges, the work waiting on it goes back to its worker.
+	again := next(t, turns)
+	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+	assert.True(t, strings.HasPrefix(again.stdin, "hq checked your work and did not accept it. Put this right, then report again.\n\nNot merged: the checks on the pull request did not pass"))
+	assert.Contains(t, again.stdin, "To debug this: read the log above from its first error")
+	assert.Contains(t, page(started, cookie, "/log").body, "Sent back to the worker, once the task to fix hq&#39;s process had merged. Not merged")
+
+	// Sent back again after the fix, it comes to the user, with no second fix.
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.conclusion"), []byte("failure"), 0o600))
+	again.print <- typed(greetingDone)
+	next(t, turns).print <- typed(passed)
+	waitForCard(t, started, cookie, "Not merged: the checks on the pull request did not pass")
 	assert.Empty(t, turns)
-	assert.Equal(t, 3, strings.Count(page(started, cookie, "/log").body, "Sent back to the worker."))
-	// Once the user has replied, the orchestrator may send work back again.
-	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {fourth}, "q0other": {"Make the checks pass"}}).status)
-	told := next(t, turns)
-	assert.Equal(t, "Make the checks pass", told.stdin)
-	told.print <- typed(greetingDone)
+	tasks, err := os.ReadDir(filepath.Join(started.store, "tasks"))
+	require.NoError(t, err)
+	assert.Len(t, tasks, 2)
+}
+
+func TestWorkWaitingOnAFixToHqsProcessThatIsCanceledComesToTheUser(t *testing.T) {
+	turns, started, cookie, _, _, fix := mending(t)
+	begin(t, turns, fix)
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, fix).status)
+
+	waitForCard(t, started, cookie, "Not merged: the checks on the pull request did not pass")
+	assert.Contains(t, page(started, cookie, "/").body, "Task: "+greetingTask)
+	assert.Empty(t, turns)
+}
+
+func TestFixToHqsProcessSentBackThreeTimesInARowGoesToTheUser(t *testing.T) {
+	turns, started, cookie, _, _, fix := mending(t)
+	worker := begin(t, turns, fix)
+	commit(t, worker.dir, "advice.md", "Read a failed check from its first error.\n")
+	worker.print <- typed(greetingDone)
+	for range 3 {
+		next(t, turns).print <- typed(passed)
+		next(t, turns).print <- typed(greetingDone)
+	}
+
 	next(t, turns).print <- typed(passed)
-	assert.True(t, strings.HasPrefix(next(t, turns).stdin, "hq checked your work and did not accept it."))
+
+	waitForCard(t, started, cookie, "Task: Tell workers how to read a failed check")
+	assert.Equal(t, 1, strings.Count(page(started, cookie, "/").body, "<article "))
+	assert.Empty(t, turns)
 }
 
 func TestWorkTheJudgeTurnsDownTwiceForWhatTheWorkerDidNotChangeGoesToTheUser(t *testing.T) {
