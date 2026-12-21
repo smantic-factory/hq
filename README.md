@@ -234,7 +234,7 @@ What is different for such a task:
 - It merges only on your tap. The orchestrator's rule reads the principles folder on `hq`'s own disk.
 - Its worker cannot ask for a command. A prompt it raises is denied, since the worker key is not on that machine.
 - On the Workers page its agent always shows as "Thinking": its worker holds no worker key, so its calls do not reach `hq`. The orchestrator's chat cannot add such a task.
-- A budget is per path, so the same path on two machines shares one.
+- A share is per path, so the same path on two machines shares one.
 - If the machine is off, its task waits. `hq` offers each command to the machine again every 15 seconds, and the task goes on once a runner is up. The task shows no sign that it is waiting. A task you add for a machine with no runner is refused after 15 seconds.
 - A worker's turn there is a Temporal workflow of its own, named by the task's id. If `hq` dies without stopping it, the next `hq` joins that turn while it is still running and reads its result. A turn that had already finished is run again.
 - A runner cut off for more than ten minutes fails the turn, yet its worker runs on until the runner is back. A Retry in that time puts two workers in one worktree.
@@ -368,6 +368,12 @@ Under Budgets on the Workers page, give each repository that has had a task a sh
 - When a usage limit refuses a worker's turn, the 5-hour one or the weekly one, the task waits for that limit to reset, then runs the same turn again, as Retry does. A task added meanwhile is read by the orchestrator once the limit resets. No card comes for either.
 - A share is a percent above 0 and up to 100. The shares can add up to 100% at most.
 - The page names a repository on GitHub by its owner and name, such as `acme/greet`, here and on every card and page. Any other is named by its folder.
+- Each task also has a budget of its own, in points. The orchestrator gives it when it reads a task before its worker starts, and when it adds one in the chat or to unblock work. It judges from the points the tasks closed in that repository used, which it is shown. No card asks you: it sets the budget for you.
+- A worker run's cap is the lesser of what is left of its task's budget and of its repository's share. The orchestrator's turns for a task count against its budget too: its read, checklist, summaries, answers, judge, and the turn that adds a task to unblock it.
+- A task that has used its budget stops, and a `failure` card asks you for more points, recommending as many again as its budget. Its worker goes on once you add them.
+- A task moved to another repository keeps its budget and what it used. So does a goal's next task: a goal's tasks share one budget.
+- The Tasks page shows what each task used, such as "used 3.2 of 10 points", or "used 3.2 points" for a task with no budget.
+- Points are what a task cost in dollars, at what a point had cost when it was spent. Until a run has said how much of the week it used, nothing counts toward a budget and no budget is held to.
 
 ### Cards
 
@@ -430,6 +436,8 @@ Each card below has one line for each fact, so a new fact is a new line at the e
 - When: the worker's run reached 1000 turns, the most `hq` gives one run. Retry runs the same turn again in the same session.
 - When: a worker on `hq`'s machine, or on the workers' runner, held its slot and made no call for the time `-quiet` sets, while no card of its task was open. The card names its last call.
 - On that card, Retry stops the worker and runs the same turn again. Your own text stops it too, and is sent in place of that turn. The card goes by itself when the worker makes a call or its turn ends. `hq` never stops a worker without your tap.
+- When: the task has used its budget, before a worker's turn or because Claude Code stopped the run at what was left of it. The card says how many points it used of how many.
+- On that card, Add raises the budget by as many points as it had, over what the task used, and runs the same turn again. A number you type adds that many instead. Close task ends the task. Other words become the worker's next turn, and the card comes back until you add points.
 
 #### `proposal`
 
@@ -637,6 +645,8 @@ The check runs with `sh -c` in a clone of that commit made for it alone, removed
 
 Work that changes `goals.md` at the root of the repository merges only on your Accept, like a change to your principles, since `hq` adds tasks from it without asking you.
 
+A goal's tasks share one budget. The orchestrator gives the first one its budget when it reads it, and each next task starts with that budget and the points the tasks before it used. Once the budget is used, the task asks you for more on its card, so a goal never runs past it without you.
+
 ## How it works
 
 `POST /hook` takes only what a task's worker sends while it holds a worker slot. An event from any other session, one you run yourself or a task's session resumed by hand after the task closed, gets an empty reply and raises nothing, so Claude Code goes on as if `hq` were not there. Such a session raises a card only by asking outright, through `POST /ask`.
@@ -659,6 +669,7 @@ An entry for work `hq` sent back or left to you, and for a failure, names its ca
 | `budget` | A worker's run was stopped at its repository's share, and `hq` could not read when the week ends. |
 | `failed` | The worker's run gave no usable result. |
 | `quiet` | The worker made no call for the time `-quiet` sets. |
+| `spent` | The task used its budget. |
 
 Queue order: cards follow the orchestrator's order of their tasks whatever their kind, so the first-ranked task's card leads.
 
@@ -718,13 +729,13 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - Two tasks in one repository that finish at the same moment: the second runs its merge steps again on top of the first, three passes at most, then comes to you as a card.
 - A merge commit `hq` makes carries the machine's git identity and signing settings. A git step that takes longer than two minutes, such as one waiting for a passphrase or on a slow hook, is stopped and reported on the card.
 - A cancel that arrives while a merge is under way loses: the work lands and the task is recorded as accepted.
-- Two workers in one repository are each given the whole of what is left, so a project can overshoot its budget by that much.
+- Two workers in one repository are each given the whole of what is left, so a project can overshoot its share by that much.
 - Claude Code checks a run's cap between steps, so a run ends one step past it. In a real run a $0.03 cap ended at $0.06.
 - A repository's use is how far the weekly limit moved while its worker ran. Anything else that ran then counts too: your own sessions, the other worker, the orchestrator's turns. A run's first request is not counted, and the figures come in whole percents, so a short run can count as nothing.
 - A summary is a model's reading of the worker's text and diff, which a worker can word to mislead it. The card shows the worker's report and the files below it.
-- A budget belongs to a path as typed. The same repository reached through a symlink or a subdirectory is another project with no budget.
+- A share belongs to a path as typed. The same repository reached through a symlink or a subdirectory is another project with no share.
 - After a restart without `-temporal`, a task whose repository has used its share waits for the week to reset with no card, even one that had a card: rebuilding a card takes a worker turn.
-- A worker session that is lost and started again counts from zero, so the task shows the larger of the two totals.
+- A worker session that is lost and started again counts from zero. What the lost one cost is kept in the task's file as `lost`, and still counts toward what a point costs.
 - Only the orchestrator sets a start time, and `hq` when a task waits for a limit or its share. The add form has none, and a start time cannot be changed once the task is added: cancel the task and ask again.
 - The order is not in the log. A reordering that fails, or one overtaken by a later message or task, changes nothing and says nothing.
 - A task needs a git repository with at least one commit.
@@ -761,7 +772,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - The rules version is a digest of the rules' text, not `hq`'s commit. A change to the Go rules of a merge does not change it.
 - The review sees at most the 50 latest closed tasks and its own 20 latest proposals, and the first 300 characters of each entry's text. Its proposals are a model's reading of that history, and so is the next review's word on whether a fix helped: the tasks differ, so a count before and after is no experiment.
 - A proposal says what to change and why, in one text. The task it becomes has the same text.
-- The review's turn counts against no budget, like the orchestrator's other turns.
+- The review's turn counts against no budget, and neither do the chat, the order and the essay. Only the orchestrator's turns for one task count, against that task's budget.
 - The cap is in dollars, at what a point has cost over the tasks measured. It is as rough as that figure.
 - Shares and the cap rely on the usage of each window in Claude Code's stream, which Claude Code marks as internal. If a later version drops it, no share binds and no run has a cap, and nothing says so.
 - The orchestrator's other turns, the chat, the order, the checklist, the judge, the summaries, the essay and the review, still fail at a usage limit as before. A checklist turn refused there leaves the task without a checklist.
@@ -792,8 +803,12 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - Goals are read only in repositories on `hq`'s own machine. A repository used only by tasks on another machine has none.
 - A change to `goals.md` made outside `hq`, such as a push to GitHub, is read at the next merge in that repository or the next start.
 - A task for a goal whose words then change runs on until it closes. The new words get a task of their own beside it.
-- A goal whose check never passes gets a new task each time the last one merges, until its repository's share of the limit is used.
+- A goal whose check never passes gets a new task each time the last one merges, until the goal's budget is used and its task asks you for more.
 - A check such as `go test` runs code that workers wrote, as their own tests do. It runs where they run, without the token.
+- A budget is the orchestrator's guess from the points closed tasks used, and it may give any number above zero. Claude Code checks a run's cap between steps, so a task ends a step past its budget.
+- A task read before budgets existed has none, and only its share caps it. So does a task the orchestrator gave none, such as one whose read failed.
+- Points are dollars at what a point cost when they were spent, and that figure moves as more runs are measured. Two tasks that cost the same dollars a week apart can show different points.
+- A number in your answer on the budget card adds that many points, and the rest of the answer is dropped.
 
 ## Test
 

@@ -1939,6 +1939,48 @@ func TestMessageToTheOrchestratorAddsATask(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, await(t, later).status)
 }
 
+func TestOrchestratorGivesATaskItAddsInChatABudget(t *testing.T) {
+	turns := agents(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greeting, repo)
+	// The weekly limit moved from 20% to 22% while the worker ran, which cost a dollar.
+	begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(doneResult, "1")
+	waitForCard(t, started, cookie, "go test passes")
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, id).status)
+
+	sent := say(started, cookie, uuid.New().String(), "Also greet in French")
+
+	orchestrator := next(t, turns)
+	assert.Contains(t, orchestrator.stdin, "\nClosed tasks:\n- closed (cancel), in "+repo+", used 2.0 points: "+greeting+"\n")
+	orchestrator.print <- typed(`{"reply":"Added a task to greet in French.","tasks":[{"text":"Greet in French","dir":"` + repo + `","budget":3}]}`)
+	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 0.0 of 3 points</span>")
+}
+
+func TestChatBudgetThatIsNotAPositiveNumberIsNotKept(t *testing.T) {
+	for _, test := range []struct{ name, budget string }{
+		{"Zero", "0"},
+		{"Negative", "-2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo := repository(t)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			begin(t, turns, assign(t, started, cookie, greeting, repo))
+			sent := say(started, cookie, uuid.New().String(), "Also greet in French")
+
+			next(t, turns).print <- typed(`{"reply":"Added it.","tasks":[{"text":"Greet in French","dir":"` + repo + `","budget":` + test.budget + `}]}`)
+
+			require.Equal(t, http.StatusSeeOther, await(t, sent).status)
+			assert.Contains(t, page(started, cookie, "/tasks").body, "<pre>Greet in French</pre>")
+			assert.NotContains(t, page(started, cookie, "/tasks").body, " points</span>")
+		})
+	}
+}
+
 func TestOrchestratorIsToldWhatEachDirectoryHolds(t *testing.T) {
 	turns := agents(t)
 	hq, homelab := repository(t), repository(t)
@@ -4066,4 +4108,28 @@ func TestGoalsOfARepositoryOnGitHubAreReadFromItsBranchThere(t *testing.T) {
 	readings(t, counted, 1)
 	_, worker := goalWorker(t, turns)
 	assert.Equal(t, greetingGoal, worker.stdin)
+}
+
+func TestGoalsNextTaskKeepsItsBudget(t *testing.T) {
+	turns, checks := readers(t)
+	repo, counted := repository(t), filepath.Join(t.TempDir(), "read")
+	week := time.Now().Add(72 * time.Hour).Truncate(time.Second).UTC()
+	goals(t, repo, counted, greetingGoal)
+	started := start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+	cookie := pair(t, started)
+	readings(t, counted, 1)
+	next(t, checks).print <- typed(`{"questions":[],"budget":6}`)
+	_, worker := goalWorker(t, turns)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	// The first try uses 2 points, at a dollar.
+	worker.print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(doneResult, "1")
+	review := waitForCard(t, started, cookie, "go test passes")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+	// The check still fails, so the goal is a task again. It is read again, and keeps the goal's budget and what it used.
+	readings(t, counted, 2)
+	next(t, checks).print <- typed(`{"questions":[],"budget":50}`)
+
+	goalWorker(t, turns)
+	assert.Equal(t, 2, strings.Count(page(started, cookie, "/tasks").body, "<span>used 2.0 of 6 points</span>"))
 }

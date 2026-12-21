@@ -455,6 +455,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **`hq`'s own goals.md** holds the ten goals above, and `hq` works toward them.
 - **goals.md** is built: `hq` reads it when it starts and after each merge in the repository, adds a task for each goal not met, and runs a goal's check where workers run, without the token. A goal with no check is met once its task merges, and the judge holds that task's work to the goal's words. Work that changes the file merges only on his Accept. Left: a goal worked until its check passes on ripper.
 - **No give-up after three send-backs** is built: work `hq` would send back a fourth time in a row waits, with no card, on one task the orchestrator writes to fix `hq`'s process, then goes back to its worker once that task merges. Sent back again after that, or with no task made, it is his card. The fix task is marked by the cause its work was sent back for, and is judged against his words for that work.
+- **Budgets** are built: the orchestrator gives each task a budget in points when it reads it, and when it adds one in the chat or to unblock work, from the points the closed tasks in its repository used. A worker run's cap is the lesser of what is left of the budget and of the share, the orchestrator's turns for a task count against its budget, and a goal's tasks share one. A task that has used its budget stops on a `failure` card that asks him for more, recommending as many points again. Left: a task held to its budget on ripper.
 
 ### Smaller pieces
 
@@ -563,6 +564,12 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - After a task fixes `hq`'s process, the waiting work goes back to its worker with the finding it was held back from, rather than being checked again as it stands: a fix to the rules or the tooling helps only a worker that tries again.
 - The task to fix `hq`'s process is one with the task to unblock work: each piece of work gets one of the two at most, and work that already had a task to unblock it comes to him after three send-backs.
 - A task to fix `hq`'s process starts with no confirming tap, like a task to unblock a merge, and the orchestrator picks its repository from those tasks have used.
+- The orchestrator sets a task's budget with no card, as an agent that approves for him. "Only a paired device may set a budget" in `CLAUDE.md` is read as the repository's share, which only he sets. A task's budget is raised only by his answer on its card.
+- The card for a spent budget recommends as many points again as the task's budget.
+- A task's points are its dollars at what a point had cost when they were spent, not how far the weekly limit moved while it ran, which other work moves too.
+- A goal's tasks share one budget: the next one starts with the budget of the one before it and the points it used.
+- A number typed on the card for a spent budget adds that many points, and the rest of the answer is dropped.
+- A task the orchestrator gives no budget, or one of zero or less, has none, and only its repository's share caps it.
 
 ## Risks
 
@@ -572,7 +579,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 | 2 | The Claude Code docs say `--bare` "will become the default for `-p` in a future release", and bare mode never reads the subscription login. An upgrade of `claude` could stop every run from signing in. Read the headless docs before upgrading it on the `hq` machine. | Tyler |
 | 3 | Whether an always-on personal daemon is a permitted use of a Pro or Max subscription is unconfirmed. | Tyler |
 | 4 | `hq` pushes a worker's commits before its tests and the judge run, so CI on that repository runs unjudged code. | Tyler |
-| 5 | Nothing in code limits how many questions the orchestrator answers for one task. Only a project's budget stops a loop. | Claude |
+| 5 | Nothing in code limits how many questions the orchestrator answers for one task. Only the task's budget, or its project's share, stops a loop. | Claude |
 | 6 | The live view rests on the `PreToolUse` hook Claude Code runs before each call. A version that stops running it for some calls shows a working agent as "Thinking". | Claude |
 | 7 | On the work copy, anyone holding a paired device can allow commands in work sessions. Independent review of every pull request still stands between that and production, so The Mandate holds. `hq` there now merges pull requests itself, so the work copy keeps The Mandate only while the employer's branch protection requires a review it cannot give, and `hq` never merges as an administrator. A refused merge is his card, and he reviews and merges on GitHub. | Tyler |
 | 8 | Temporal takes commands from anyone who can reach it. Whoever does can run a command as Tyler on every machine with a runner, read each prompt and diff in its history, and forge where a task stands, an Accept of his included, which merges work he never saw. It must be reachable only from those machines on the tailnet. | Tyler |

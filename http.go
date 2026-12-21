@@ -196,6 +196,7 @@ const (
 		"its offset, worked out from the time now you are told. Until then it gets no worker. " +
 		"A worker runs on " + opus + " unless you name another model for its task: name " + sonnet +
 		" for an easier task, such as a small fix, a rename, a mechanical edit or a change to text. " +
+		"Give each task you add a budget. " + budgetRule +
 		"Set principle to true only when the message states a standing rule " +
 		"for how work is to be done or decided, not a single request: " +
 		"the message is then kept word for word and used to answer workers' questions for the user."
@@ -203,8 +204,9 @@ const (
 	orderOnly  = "\nA task was added from the Tasks page. Give the order of the open tasks.\n"
 	chatSchema = `{"type":"object","properties":{"reply":{"type":"string"},"tasks":{"type":"array","items":{` +
 		`"type":"object","properties":{"text":{"type":"string"},"dir":{"type":"string"},` +
-		`"model":{"type":"string","enum":["` + sonnet + `","` + opus + `"]},"start":{"type":"string"}},` +
-		`"required":["text","dir"]}},"order":{"type":"array","items":{"type":"integer"}},` +
+		`"model":{"type":"string","enum":["` + sonnet + `","` + opus + `"]},"start":{"type":"string"},` +
+		`"budget":{"type":"number"}},"required":["text","dir","budget"]}},` +
+		`"order":{"type":"array","items":{"type":"integer"}},` +
 		`"held":{"type":"array","items":{"type":"integer"}},"principle":{"type":"boolean"}},` +
 		`"required":["reply","tasks","order","held","principle"]}`
 )
@@ -781,7 +783,7 @@ func (s *server) tools(w http.ResponseWriter, r *http.Request) {
 	case call.Method == toolCall && call.Params.Name == "add_task":
 		reply["result"] = toolResult(
 			"Added. The task waits for the user's approval on a card, and no worker starts it before then.",
-			s.add(r.Context(), arguments.ID, arguments.Text, arguments.Dir, "", "", "", "", "", "", time.Time{}, true),
+			s.add(r.Context(), entry{ID: arguments.ID, Subject: arguments.Text, Dir: arguments.Dir, Pending: true}),
 		)
 	case call.Method == toolCall:
 		reply["error"] = fault{-32602, "unknown tool " + call.Params.Name}
@@ -1666,9 +1668,9 @@ func (s *server) assign(w http.ResponseWriter, r *http.Request) {
 		}
 		dir, err = s.folder(r.Context(), machine, dir)
 		if err == nil {
-			err = s.add(
-				r.Context(), r.PostForm.Get("id"), r.PostForm.Get("text"), dir, machine, "", "", "", "", "", time.Time{}, agent,
-			)
+			err = s.add(r.Context(), entry{
+				ID: r.PostForm.Get("id"), Subject: r.PostForm.Get("text"), Dir: dir, Machine: machine, Pending: agent,
+			})
 		}
 	}
 	if errors.Is(err, errUsed) {
@@ -1849,7 +1851,7 @@ func (s *server) budget(dir string) (allowance, error) {
 		// A task that began inside the week it measured spent all its dollars there,
 		// so the two can be set against each other.
 		if task.Used > 0 && task.Created.After(task.Week.Add(-weekly)) {
-			dollars, points = dollars+task.Spent, points+task.Used
+			dollars, points = dollars+task.Spent+task.Lost, points+task.Used
 		}
 	}
 	if points > 0 {
@@ -1859,49 +1861,29 @@ func (s *server) budget(dir string) (allowance, error) {
 	return allowed, errors.Join(err, failed)
 }
 
-// add stores a task and starts its worker; a resent form adds nothing. A task with a start gets no worker before it,
-// and a pending one none until approved. moved names a task moved from; cause, what a fix to hq's process is for.
-func (s *server) add(
-	ctx context.Context,
-	id, text, dir, machine, model, from, unblocks, cause, moved string,
-	start time.Time,
-	pending bool,
-) error {
+// add stores a task and starts its worker; a resent form adds nothing. One with a start gets no worker before it, and a
+// pending one, added by an agent or moved, none until approved. Session is a message the orchestrator worded it from.
+func (s *server) add(ctx context.Context, task entry) error {
 	// The id is also the worker's Claude session id, which must be a UUID.
-	parsed, err := uuid.Parse(id)
+	parsed, err := uuid.Parse(task.ID)
 	if err != nil {
-		return fmt.Errorf("bad task id %q", id)
+		return fmt.Errorf("bad task id %q", task.ID)
 	}
-	if text, dir = strings.TrimSpace(text), strings.TrimSpace(dir); text == "" {
+	if task.Subject, task.Dir = strings.TrimSpace(task.Subject), strings.TrimSpace(task.Dir); task.Subject == "" {
 		return errors.New("the task is empty")
 	}
-	machine = strings.TrimSpace(machine)
-	if !slices.Contains(models, model) {
-		model = ""
+	task.Machine = strings.TrimSpace(task.Machine)
+	if !slices.Contains(models, task.Model) {
+		task.Model = ""
 	}
-	err = s.cloned(ctx, machine, dir)
+	err = s.cloned(ctx, task.Machine, task.Dir)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// from names the message a task was made from when the orchestrator, not the user, worded it.
-	task := entry{
-		ID:       parsed.String(),
-		Kind:     "task",
-		Session:  from,
-		Unblocks: unblocks,
-		Cause:    cause,
-		Moved:    moved,
-		Dir:      filepath.Clean(dir),
-		Machine:  machine,
-		Model:    model,
-		Pending:  pending,
-		Start:    start.UTC(),
-		Created:  time.Now().UTC(),
-		Rules:    rulesVersion,
-		Subject:  text,
-	}
+	task.ID, task.Kind, task.Dir, task.Start = parsed.String(), "task", filepath.Clean(task.Dir), task.Start.UTC()
+	task.Created, task.Rules, task.Budget = time.Now().UTC(), rulesVersion, max(task.Budget, 0)
 	// A form sent twice adds one task. A form from a stale page, sent with new text, must not vanish silently.
 	sent, err := load(s.tasks, task.ID)
 	if err == nil {
@@ -1911,7 +1893,7 @@ func (s *server) add(
 		return nil
 	}
 	// A task the user moved is not an agent's, and does not count toward that limit.
-	if pending && moved == "" {
+	if task.Pending && task.Moved == "" {
 		tasks, failed := answered(s.tasks)
 		if failed != nil {
 			return failed
@@ -1931,7 +1913,7 @@ func (s *server) add(
 	s.held[task.ID] = true
 	s.start(task)
 	// A task that unblocks another goes first: that one waits on it.
-	if unblocks != "" {
+	if task.Unblocks != "" {
 		s.order = append([]string{task.ID}, slices.DeleteFunc(s.order, func(open string) bool { return open == task.ID })...)
 	}
 	s.touch()
@@ -2065,10 +2047,11 @@ func (s *server) orchestrate(ctx context.Context, from, message string) (string,
 	var turn struct {
 		Reply string `json:"reply"`
 		Tasks []struct {
-			Text  string `json:"text"`
-			Dir   string `json:"dir"`
-			Model string `json:"model"`
-			Start string `json:"start"`
+			Text   string  `json:"text"`
+			Dir    string  `json:"dir"`
+			Model  string  `json:"model"`
+			Start  string  `json:"start"`
+			Budget float64 `json:"budget"`
 		} `json:"tasks"`
 		Order     []int `json:"order"`
 		Held      []int `json:"held"`
@@ -2108,7 +2091,9 @@ func (s *server) orchestrate(ctx context.Context, from, message string) (string,
 			err = fmt.Errorf("no task has used %q yet; add the first one there with the form", task.Dir)
 		}
 		if err == nil {
-			err = s.add(limited, id, task.Text, task.Dir, "", task.Model, from, "", "", "", start, false)
+			err = s.add(limited, entry{
+				ID: id, Subject: task.Text, Dir: task.Dir, Model: task.Model, Session: from, Start: start, Budget: task.Budget,
+			})
 		}
 		if err != nil {
 			turn.Reply += "\nNot added: " + err.Error()
@@ -2219,8 +2204,12 @@ func (seen agenda) prompt(listed []string, message string) string {
 	_, _ = fmt.Fprintf(&prompt, "A task you add takes the number %d, and each one after it the next.\n", len(listed)+1)
 	prompt.WriteString("\nClosed tasks:\n")
 	for _, task := range seen.tasks {
+		used := ""
+		if task.Total > 0 {
+			used = fmt.Sprintf(", used %.1f points", task.Total)
+		}
 		if !task.Answered.IsZero() {
-			prompt.WriteString("- closed (" + task.Answer + "), in " + task.Dir + ": " + flat(task.Subject) + "\n")
+			prompt.WriteString("- closed (" + task.Answer + "), in " + task.Dir + used + ": " + flat(task.Subject) + "\n")
 		}
 	}
 	prompt.WriteString("\nConversation so far:\n")
@@ -2406,7 +2395,7 @@ func reviewed(tasks, logged, closed []entry, last time.Time) string {
 			task.Turns,
 			task.Sent,
 			task.Waited.Round(time.Second),
-			task.Spent,
+			task.Spent+task.Lost,
 			cut(task.Subject),
 		)
 		if len(task.Criteria) > 0 {
@@ -2472,7 +2461,7 @@ func (s *server) take(ctx context.Context, offer entry, answer string) {
 	open := len(s.order)
 	s.mu.Unlock()
 	// As for a task from the form, one added beside another open task waits for the orchestrator to order them.
-	if s.add(ctx, offer.ID, text, offer.Dir, "", "", "", "", "", "", time.Time{}, false) == nil && open > 0 {
+	if s.add(ctx, entry{ID: offer.ID, Subject: text, Dir: offer.Dir}) == nil && open > 0 {
 		_, _, _ = s.orchestrate(ctx, "", "")
 	}
 }
@@ -2525,10 +2514,12 @@ func (s *server) round(ctx context.Context, dir string) {
 				continue
 			}
 		}
-		// The next try starts from the last one's text, which holds the user's answers to the questions it was asked.
-		err = s.add(
-			ctx, goalTask(dir, goal, tries), cmp.Or(last.Subject, goal), dir, "", "", "", "", "", "", time.Time{}, false,
-		)
+		// The next try starts from the last one's text, which holds the user's answers to the questions it was asked. The
+		// goal's tries share one budget.
+		err = s.add(ctx, entry{
+			ID: goalTask(dir, goal, tries), Subject: cmp.Or(last.Subject, goal), Dir: dir,
+			Budget: last.Budget, Total: last.Total,
+		})
 		if err == nil {
 			added++
 		}
