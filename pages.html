@@ -35,7 +35,7 @@
   article header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   article header span { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 9px; border-radius: 999px; background: var(--grey-back); color: var(--grey); font-size: 12px; font-weight: 600; }
   article header time { margin-left: auto; font-size: 13px; color: var(--soft); }
-  /* A card's kind and a task's state are its first and last chip; the colour says which at a glance. */
+  /* A card's or a Log entry's first chip takes the colour of its kind, and a task's last chip that of its state. */
   [data-kind] > span:first-of-type { order: -1; }
   [data-kind] > span:first-of-type::before, [data-state] > span:last-of-type::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   [data-kind] > span + span { padding: 0; background: none; color: var(--soft); font-weight: 500; }
@@ -87,6 +87,10 @@
   .entry:not([open]) p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .entry[open] .about { display: none; }
   .entry pre { margin: 10px 0 0; }
+  /* A card's task is one line until tapped, then its whole text. */
+  .task { margin: 0 0 10px; font-size: 14px; }
+  .task summary { cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .task:not([open]) summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .about { color: var(--soft); font-size: 14px; }
   /* A share sits beside its repository's name, the number lined up on the right. */
   .shares label { display: grid; grid-template-columns: minmax(0, 1fr) 6rem auto; gap: 8px; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
@@ -227,7 +231,8 @@ document.getElementById('notify').onclick = async () => {
 <div id="cards" data-live>
 {{range .Cards}}
 <article id="{{.ID}}">
-  <header data-kind="{{.Kind}}"><b>{{.Where}}</b> <span>{{.Kind}}</span> <time>waiting {{.Waiting}}</time></header>
+  <header data-kind="{{.Kind}}">{{with index $.Number .Session}}<span>#{{.}}</span> {{end}}<b>{{.Where}}</b> <time>waiting {{.Waiting}}</time></header>
+  {{if ne .Kind "approval"}}{{with index $.Tasks .Session}}<details class="task"><summary>Task: {{.}}</summary></details>{{end}}{{end}}
   <pre>{{.Subject}}</pre>
   {{with .Stops}}<p class="about">When it is done, this should stop: {{.}}</p>{{end}}
   {{with .Unverified}}<p class="about">Not verified: the last review could not tell whether this still happens. {{.}}</p>{{end}}
@@ -244,9 +249,9 @@ document.getElementById('notify').onclick = async () => {
     <fieldset>
       <legend>{{$choice.Question}}</legend>
       {{range $choice.Options}}
-      <button name="q{{$i}}" value="{{.Label}}">{{.Label}}</button>
+      <button name="q{{$i}}" value="{{.Label}}">{{.Label}}{{with .Does}}<small>{{.}}</small>{{end}}</button>
       {{end}}
-      <input name="q{{$i}}other" aria-label="Another answer to: {{$choice.Question}}" placeholder="Something else">
+      <input name="q{{$i}}other" aria-label="Your own answer" placeholder="Something else">
     </fieldset>
     {{end}}
     <button class="quiet">Send</button>
@@ -287,7 +292,7 @@ document.getElementById('notify').onclick = async () => {
 <article>
   <details class="entry">
     <summary>
-      <header data-kind="{{.Kind}}"><b>{{.Where}}</b> <span>{{.Kind}}</span> <span>{{.By}}</span>{{with .Cause}} <span>{{.}}</span>{{end}} <time>{{.Answered.Local.Format "Jan 2 15:04"}}</time></header>
+      <header data-kind="{{.Kind}}"><b>{{.Where}}</b> <span>{{.Kind}}</span>{{with index $.Number .Session}} <span>#{{.}}</span>{{end}} <span>{{.By}}</span>{{with .Cause}} <span>{{.}}</span>{{end}} <time>{{.Answered.Local.Format "Jan 2 15:04"}}</time></header>
       <p class="answer">{{.Answer}}</p>
       <p class="about">{{printf "%.80s" .Subject}}</p>
     </summary>
@@ -393,7 +398,7 @@ document.getElementById('notify').onclick = async () => {
 <div id="open" data-live>
 {{range .Open}}
 <article id="{{.ID}}">
-  <header data-state="{{if index $.Waiting .ID}}waiting{{else if index $.Queued .ID}}queued{{else}}open{{end}}"><span>#{{index $.Number .ID}}</span> <b>{{.Where}}</b>{{if .Model}} <span>{{.Model}}</span>{{end}}{{template "took" .}}{{if .Unblocks}} <span>{{if .Cause}}to fix hq's process for{{else}}to unblock{{end}} #{{index $.Number .Unblocks}}</span>{{end}}{{if .Moved}} <span>moved from #{{index $.Number .Moved}}</span>{{else if .Pending}} <span>added by an agent</span>{{end}} <span>{{if index $.Waiting .ID}}waiting on you{{else if index $.Queued .ID}}{{index $.Queued .ID}}{{else}}open{{end}}</span> <time>{{.Created.Local.Format "Jan 2 15:04"}}</time>{{if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}</header>
+  <header data-state="{{if index $.Waiting .ID}}waiting{{else if index $.Queued .ID}}queued{{else}}open{{end}}"><span>#{{index $.Number .ID}}</span> <b>{{.Where}}</b>{{if .Model}} <span>{{.Model}}</span>{{end}}{{template "took" .}}{{if .Unblocks}} <span>{{if .Cause}}to fix hq's process for{{else}}to unblock{{end}} #{{index $.Number .Unblocks}}</span>{{end}}{{if .Moved}} <span>moved from #{{index $.Number .Moved}}</span>{{else if .Pending}} <span>added by an agent</span>{{end}} <span>{{if index $.Waiting .ID}}waiting on you{{else if index $.Queued .ID}}{{index $.Queued .ID}}{{else}}open{{end}}</span> <time>{{.Created.Local.Format "Jan 2 15:04"}}</time>{{if .Pull}} <a href="https://github.com/{{.Repo}}/pull/{{.Pull}}">pull request {{.Pull}}</a>{{end}}{{if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}</header>
   <pre>{{.Subject}}</pre>
   {{template "criteria" .}}
   <form method="post" action="/tasks"><button name="cancel" value="{{.ID}}" class="quiet">Cancel</button></form>
@@ -407,7 +412,7 @@ document.getElementById('notify').onclick = async () => {
   <div id="closed" data-live>
   {{range .Closed}}
   <article id="{{.ID}}">
-    <header data-state="closed"><span>#{{index $.Number .ID}}</span> <b>{{.Where}}</b>{{if .Model}} <span>{{.Model}}</span>{{end}}{{template "took" .}} <span>{{.Answer}}</span> <time>{{.Answered.Local.Format "Jan 2 15:04"}}</time>{{if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}</header>
+    <header data-state="closed"><span>#{{index $.Number .ID}}</span> <b>{{.Where}}</b>{{if .Model}} <span>{{.Model}}</span>{{end}}{{template "took" .}} <span>{{.Answer}}</span> <time>{{.Answered.Local.Format "Jan 2 15:04"}}</time>{{if .Pull}} <a href="https://github.com/{{.Repo}}/pull/{{.Pull}}">pull request {{.Pull}}</a>{{end}}{{if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}</header>
     <pre>{{.Subject}}</pre>
     {{template "criteria" .}}
   </article>

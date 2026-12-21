@@ -57,12 +57,23 @@ type pending struct {
 	ID        string     `json:"id"`
 	Kind      string     `json:"kind"`
 	Where     string     `json:"where"`
+	Number    int        `json:"number"`
+	Task      string     `json:"task"`
 	Subject   string     `json:"subject"`
 	Created   time.Time  `json:"created"`
 	Link      string     `json:"link"`
 	Questions []string   `json:"questions"`
 	Options   [][]string `json:"options"`
+	Does      [][]string `json:"does"`
 	Artifacts int        `json:"artifacts"`
+}
+
+// name is the card's task, by number, and its repository, as the Queue page heads it.
+func (p pending) name() string {
+	if p.Number > 0 {
+		return fmt.Sprintf("#%d · %s", p.Number, p.Where)
+	}
+	return p.Where
 }
 
 // remote is the running hq the terminal UI talks to, as one paired device.
@@ -658,7 +669,7 @@ func (c *console) View() string {
 	right := max(c.width-left-4, 20)
 	var list []string
 	for at, card := range c.cards {
-		line := truncate(card.Where+" · "+card.Kind+" · "+waited(card.Created), left-2)
+		line := truncate(card.name()+" · "+waited(card.Created), left-2)
 		if at == c.chosen {
 			line = selected.Render(line)
 		}
@@ -703,7 +714,11 @@ func (c *console) View() string {
 func (c *console) detail(width int) string {
 	card := c.cards[c.chosen]
 	var text strings.Builder
-	text.WriteString(bold.Render(card.Where+" · "+card.Kind) + faint.Render(" · waiting "+waited(card.Created)) + "\n\n")
+	text.WriteString(bold.Render(card.name()) + faint.Render(" · waiting "+waited(card.Created)) + "\n\n")
+	// An approval's text is its task already.
+	if card.Task != "" && card.Kind != approval {
+		text.WriteString(faint.Render("Task: "+card.Task) + "\n\n")
+	}
 	text.WriteString(card.Subject + "\n")
 	if card.Link != "" {
 		text.WriteString("\nReview on GitHub: " + card.Link + "\n")
@@ -714,19 +729,22 @@ func (c *console) detail(width int) string {
 			card.Artifacts,
 		)) + "\n")
 	}
+	if card.Kind != permission && c.question < len(card.Questions) {
+		text.WriteString("\n" + bold.Render(card.Questions[c.question]) + "\n")
+	}
 	if c.mode != answering {
 		text.WriteString("\n" + faint.Render("Press enter to answer."))
 		return text.String()
 	}
-	if card.Kind != permission && c.question < len(card.Questions) {
-		text.WriteString("\n" + bold.Render(card.Questions[c.question]) + "\n")
-	} else {
-		text.WriteString("\n")
-	}
+	text.WriteString("\n")
 	for at, choice := range c.choices() {
 		row := "  " + choice
 		if at == c.row {
 			row = selected.Render("> " + choice)
+		}
+		// What an answer does follows it, as under its button on the Queue page.
+		if c.question < len(card.Does) && at < len(card.Does[c.question]) && card.Does[c.question][at] != "" {
+			row += faint.Render(" · " + card.Does[c.question][at])
 		}
 		text.WriteString(row + "\n")
 		if choice == typedAnswer {

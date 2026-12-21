@@ -248,6 +248,8 @@ type choice struct {
 
 type option struct {
 	Label string
+	// Does says in a few words what the answer does, under its button.
+	Does string
 }
 
 // held is an open ask: a worker's hook request or result waiting for the phone or the orchestrator to settle it.
@@ -524,7 +526,6 @@ func (s *server) hook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	title, _, _ := strings.Cut(task.Subject, "\n")
 	now := time.Now().UTC()
 	ask := &held{
 		entry: entry{
@@ -534,7 +535,7 @@ func (s *server) hook(w http.ResponseWriter, r *http.Request) {
 			Dir:     task.Dir,
 			Repo:    task.Repo,
 			Created: now,
-			Subject: "Task: " + title + "\n\n" + describe(event.Tool, event.Input),
+			Subject: describe(event.Tool, event.Input),
 		},
 		tool:    event.Tool,
 		input:   input,
@@ -544,6 +545,8 @@ func (s *server) hook(w http.ResponseWriter, r *http.Request) {
 	if ask.blocked {
 		ask.Subject += "\n\nAuto mode blocked this: " + flat(event.Reason)
 	}
+	ask.Subject += "\n\nAllow lets the worker run this once. " +
+		"Deny keeps it from running, and the worker goes on without it."
 	// Nobody sits at a worker's terminal, so the push goes at once. One that fails still leaves the card on the queue.
 	s.push(r.Context(), ask.entry, describe(event.Tool, event.Input))
 	s.hold(w, r, ask)
@@ -943,7 +946,7 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request) {
 				Created: time.Now().UTC(),
 				Subject: outsideNote + "\n\n" + strings.TrimSpace(sent.Question),
 			},
-			Choices: []choice{{Question: "Reply"}},
+			Choices: []choice{{Question: "Your answer goes back to the agent that asked."}},
 			done:    make(chan string, 1),
 		}
 		for _, label := range sent.Options {
@@ -1075,6 +1078,8 @@ func (s *server) queue(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	cards, order := slices.Clone(s.open), slices.Clone(s.order)
 	cards = slices.DeleteFunc(cards, func(h *held) bool { return s.hidden(h.Kind, h.Session) })
+	// A card names its task by number and shows its text. A task file that cannot be read leaves both off every card.
+	tasks, _ := answered(s.tasks)
 	key, code := s.vapidPublic, s.code
 	if s.devices[hash] != "" {
 		key = ""
@@ -1088,35 +1093,12 @@ func (s *server) queue(w http.ResponseWriter, r *http.Request) {
 	slices.SortStableFunc(cards, func(a, b *held) int {
 		return slices.Index(order, a.Session) - slices.Index(order, b.Session)
 	})
-	// The terminal UI reads the same cards as data. A choice's other answer is typed, as on the page.
+	number, text := numbers(tasks), map[string]string{}
+	for _, task := range tasks {
+		text[task.ID] = task.Subject
+	}
 	if r.Header.Get("Accept") == jsonType {
-		type shown struct {
-			ID        string     `json:"id"`
-			Kind      string     `json:"kind"`
-			Where     string     `json:"where"`
-			Subject   string     `json:"subject"`
-			Created   time.Time  `json:"created"`
-			Link      string     `json:"link,omitempty"`
-			Questions []string   `json:"questions,omitempty"`
-			Options   [][]string `json:"options,omitempty"`
-			Artifacts int        `json:"artifacts,omitempty"`
-		}
-		list := []shown{}
-		for _, card := range cards {
-			listed := shown{
-				card.ID, card.Kind, card.Where(), card.Subject, card.Created, card.Link, nil, nil, len(card.Artifacts),
-			}
-			for _, asked := range card.Choices {
-				labels := []string{}
-				for _, offered := range asked.Options {
-					labels = append(labels, offered.Label)
-				}
-				listed.Questions, listed.Options = append(listed.Questions, asked.Question), append(listed.Options, labels)
-			}
-			list = append(list, listed)
-		}
-		w.Header().Set("Content-Type", jsonType)
-		_ = json.NewEncoder(w).Encode(map[string]any{"cards": list, "signIn": ends})
+		listCards(w, cards, number, text, ends)
 		return
 	}
 	// The QR code opens the pairing form with the code filled in, so a camera spares typing it.
@@ -1148,11 +1130,50 @@ func (s *server) queue(w http.ResponseWriter, r *http.Request) {
 	}
 	render(w, http.StatusOK, "queue", struct {
 		Cards  []*held
+		Number map[string]int
+		Tasks  map[string]string
 		Key    string
 		Code   string
 		QR     template.HTML
 		SignIn string
-	}{cards, key, code, scan, ends})
+	}{cards, number, text, key, code, scan, ends})
+}
+
+// listCards gives the terminal UI the same cards as data, each with its task's number and text. A choice's other answer
+// is typed, as on the page.
+func listCards(w http.ResponseWriter, cards []*held, number map[string]int, text map[string]string, ends string) {
+	type shown struct {
+		ID        string     `json:"id"`
+		Kind      string     `json:"kind"`
+		Where     string     `json:"where"`
+		Number    int        `json:"number,omitempty"`
+		Task      string     `json:"task,omitempty"`
+		Subject   string     `json:"subject"`
+		Created   time.Time  `json:"created"`
+		Link      string     `json:"link,omitempty"`
+		Questions []string   `json:"questions,omitempty"`
+		Options   [][]string `json:"options,omitempty"`
+		Does      [][]string `json:"does,omitempty"`
+		Artifacts int        `json:"artifacts,omitempty"`
+	}
+	list := make([]shown, 0, len(cards))
+	for _, card := range cards {
+		listed := shown{
+			ID: card.ID, Kind: card.Kind, Where: card.Where(), Number: number[card.Session], Task: text[card.Session],
+			Subject: card.Subject, Created: card.Created, Link: card.Link, Artifacts: len(card.Artifacts),
+		}
+		for _, asked := range card.Choices {
+			labels, does := []string{}, []string{}
+			for _, offered := range asked.Options {
+				labels, does = append(labels, offered.Label), append(does, offered.Does)
+			}
+			listed.Questions = append(listed.Questions, asked.Question)
+			listed.Options, listed.Does = append(listed.Options, labels), append(listed.Does, does)
+		}
+		list = append(list, listed)
+	}
+	w.Header().Set("Content-Type", jsonType)
+	_ = json.NewEncoder(w).Encode(map[string]any{"cards": list, "signIn": ends})
 }
 
 // artifact serves one picture or video of an open card to a paired device.
@@ -1215,11 +1236,23 @@ func (s *server) logPage(w http.ResponseWriter, r *http.Request) {
 	if cause != "" {
 		entries = slices.DeleteFunc(entries, func(e entry) bool { return e.Cause != cause })
 	}
-	// An entry stays when it holds every word searched for, in any letter case.
+	// An entry names its task by number. A task file that cannot be read leaves the numbers off.
+	s.mu.Lock()
+	tasks, _ := answered(s.tasks)
+	s.mu.Unlock()
+	number, title := numbers(tasks), map[string]string{}
+	for _, task := range tasks {
+		title[task.ID], _, _ = strings.Cut(task.Subject, "\n")
+	}
+	// An entry stays when it, or its task's number and first line, holds every word searched for, in any letter case.
 	for _, word := range strings.Fields(strings.ToLower(query)) {
 		entries = slices.DeleteFunc(entries, func(e entry) bool {
+			task := ""
+			if number[e.Session] > 0 {
+				task = "#" + strconv.Itoa(number[e.Session]) + "\n" + title[e.Session]
+			}
 			return !strings.Contains(strings.ToLower(strings.Join(
-				[]string{e.Where(), e.Kind, e.By, e.Cause, e.Answer, e.Subject},
+				[]string{e.Where(), e.Kind, e.By, e.Cause, e.Answer, e.Subject, task},
 				"\n",
 			)), word)
 		})
@@ -1248,11 +1281,12 @@ func (s *server) logPage(w http.ResponseWriter, r *http.Request) {
 	}[r.URL.Query().Get("reviewed")]
 	render(w, http.StatusOK, "log", struct {
 		Entries      []entry
+		Number       map[string]int
 		Query, Cause string
 		Causes       []string
 		Newer, Older string
 		Reviewed     string
-	}{entries[from:min(from+logged, len(entries))], query, cause, causes, newer, older, reviewed})
+	}{entries[from:min(from+logged, len(entries))], number, query, cause, causes, newer, older, reviewed})
 }
 
 // review starts the review of hq's own work that the schedule runs,
@@ -1493,15 +1527,7 @@ func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 		closed = len(tasks)
 	}
 	slices.SortFunc(tasks[closed:], func(a, b entry) int { return slices.Index(order, a.ID) - slices.Index(order, b.ID) })
-	// A task's number is its place among all tasks by when it was added,
-	// so it stays the same for as long as the task is kept.
-	number := map[string]int{}
-	for at, task := range slices.SortedFunc(
-		slices.Values(tasks),
-		func(a, b entry) int { return a.Created.Compare(b.Created) },
-	) {
-		number[task.ID] = at + 1
-	}
+	number := numbers(tasks)
 	for id, ahead := range queued {
 		if ahead != "" {
 			queued[id] = "waiting for #" + strconv.Itoa(number[ahead]) + " to close"
@@ -1584,14 +1610,9 @@ func (s *server) workerPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// A task's number is the one the Tasks page gives it.
-	number := map[string]int{}
+	number := numbers(tasks)
 	byID := map[string]entry{}
-	for at, task := range slices.SortedFunc(
-		slices.Values(tasks),
-		func(a, b entry) int { return a.Created.Compare(b.Created) },
-	) {
-		number[task.ID] = at + 1
+	for _, task := range tasks {
 		byID[task.ID] = task
 	}
 	type agent struct {
@@ -2478,11 +2499,11 @@ func (s *server) propose(ctx context.Context) {
 		})
 		if errors.Join(err, failed) == nil && (offer.Kind == proposal || offer.Kind == closing && !gone) &&
 			offer.Answered.IsZero() && !slices.ContainsFunc(s.open, func(h *held) bool { return h.ID == offer.ID }) {
-			asked := choice{Question: "Add this task?", Options: []option{{Label: addProposal}, {Label: dismiss}}}
+			labels := []string{addProposal, dismiss}
 			if offer.Kind == closing {
-				asked = choice{Question: "Close this task?", Options: []option{{Label: closeTask}, {Label: keepTask}}}
+				labels = []string{closeTask, keepTask}
 			}
-			card := &held{entry: offer, Choices: []choice{asked}, done: make(chan string, 1)}
+			card := &held{entry: offer, Choices: []choice{choices(offer.Kind, labels)}, done: make(chan string, 1)}
 			s.open = append(s.open, card)
 			raised = append(raised, card)
 		}
@@ -2671,8 +2692,8 @@ func closings(tasks []entry, later map[string][]ruling, found []contradiction, n
 			Created: now,
 			By:      orchestrator,
 			Subject: "Your decision of " + made.day.Format(time.DateOnly) + " goes against this open task, so the " +
-				"review proposes to close it. Its questions wait until you answer.\n\nTask: " + cut(task.Subject) +
-				"\n\nDecision: " + made.text + "\n\nWhy: " + strings.TrimSpace(against.Why),
+				"review proposes to close it. Its questions wait until you answer.\n\nDecision: " + made.text +
+				"\n\nWhy: " + strings.TrimSpace(against.Why),
 		})
 		told += "\n\nProposed to close, in " + task.Dir + ": " + cut(task.Subject) + "\nIt goes against the decision of " +
 			made.day.Format(time.DateOnly) + ": " + cut(made.text)
@@ -2944,6 +2965,19 @@ func about(dirs []string) string {
 	return listed.String()
 }
 
+// numbers gives each task its number: its place among all tasks by when it was added, so it stays the same for as long
+// as the task is kept.
+func numbers(tasks []entry) map[string]int {
+	number := map[string]int{}
+	for at, task := range slices.SortedFunc(
+		slices.Values(tasks),
+		func(a, b entry) int { return a.Created.Compare(b.Created) },
+	) {
+		number[task.ID] = at + 1
+	}
+	return number
+}
+
 // dirs lists each repository a task has run in, once, in the order given.
 func dirs(tasks []entry) []string {
 	var known []string
@@ -3028,11 +3062,11 @@ func (h *held) reply(form url.Values) (string, error) {
 		if strings.TrimSpace(form.Get(field(i)+"other")) == "" {
 			labels := form[field(i)]
 			if len(labels) != 1 {
-				return "", fmt.Errorf("choose an answer for %q", c.Question)
+				return "", errors.New("choose one answer, or type your own")
 			}
 			for _, label := range labels {
 				if !slices.ContainsFunc(c.Options, func(o option) bool { return o.Label == label }) {
-					return "", fmt.Errorf("%q is not an option for %q", label, c.Question)
+					return "", fmt.Errorf("%q is not an answer on this card", label)
 				}
 			}
 		}

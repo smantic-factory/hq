@@ -333,6 +333,7 @@ A worker's question links its task's pull request too, while that pull request i
 - After a worker has resolved a conflict, the merge is pushed only if every commit of yours it brought in is on `origin`. Otherwise the work is not pushed.
 - `hq` does not push work that changes a hidden file or anything in a hidden directory, such as `.github/workflows/`, until you tap Accept. A pushed workflow runs on GitHub at once with the repository's secrets, so that work comes to you first, because it is not a kind of file that merges without you.
 - On GitHub, accepted work reaches your checkout only when you pull. `hq` leaves the checkout as it is.
+- Once a task has a pull request on GitHub, the Tasks page links it by its number.
 
 ### Conflicts GitHub tells hq of
 
@@ -381,6 +382,13 @@ A `decision` or `review` card starts with "In short:", two sentences that say wh
 
 Each card below has one line for each fact, so a new fact is a new line at the end of its card.
 
+On the Queue page and in `hq-tui`, each card says on its own what it is about and what each answer does:
+
+- A card of a task is headed by the task's number, as on the Tasks page, and its repository. The number takes the colour of the card's kind.
+- Under that heading, the task's text shows as one line. Tap it to read all of it. An `approval` card has none, since its text is the task.
+- A heading over the answers says what to do on that kind of card and what the words you type do.
+- Under an answer, a short line says what it does, such as "Ends the task. Its other cards go with it." under Close task.
+
 #### `question`
 
 - When: before the worker of a task from the Tasks page first starts, the task leaves a choice open that your words do not settle.
@@ -396,6 +404,7 @@ Each card below has one line for each fact, so a new fact is a new line at the e
 - The orchestrator's answer to such a choice is on the Log page, marked `orchestrator`, with your words it quoted. The worker starts with it. It is not added to the task's text, and the judge does not read it.
 - Each read replaces the answers the read before it gave, so the worker is not told an answer your reply has changed.
 - A task that leaves nothing open gets no card.
+- The turn is told to word each question plainly and to say what its answer changes. The recommended answer is on a line of its own under it.
 
 #### `decision`
 
@@ -423,6 +432,7 @@ Each card below has one line for each fact, so a new fact is a new line at the e
 
 - When: auto mode blocked a call a worker made, or Claude Code asks before running it.
 - Your answers: Allow lets the worker run that call once. Deny leaves it blocked, and the worker carries on without it.
+- The card's text ends with what Allow and Deny do.
 
 #### `failure`
 
@@ -553,6 +563,8 @@ A card's pictures and videos are not shown in the terminal: it says how many the
 
 What a proposal of the review says should stop is not shown in the terminal either. The Queue page shows it.
 
+A card shows its task's number in the list and above its text. The task's text, the heading over the answers and, once you press Enter, what each answer does show as on the Queue page.
+
 ### Merging
 
 A merge, yours or the orchestrator's, has the same steps:
@@ -681,6 +693,8 @@ An entry for work `hq` sent back or left to you, and for a failure, names its ca
 | `failed` | The worker's run gave no usable result. |
 | `quiet` | The worker made no call for the time `-quiet` sets. |
 | `spent` | The task used its budget. |
+
+A Log entry of a task shows the task's number. The search box also finds an entry by that number, typed as `#2`, or by a word of the first line of the task's text.
 
 Queue order: cards follow the orchestrator's order of their tasks whatever their kind, so the first-ranked task's card leads.
 

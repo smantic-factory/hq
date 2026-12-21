@@ -52,8 +52,9 @@ const (
 
 	accept = "Accept"
 	retry  = "Retry"
-	// closeTask is the choice on a question, decision or review card that cancels its task at once.
+	// closeTask is the choice on a question, decision or review card that cancels its task at once, and ended says so.
 	closeTask = "Close task"
+	ended     = "Ends the task. Its other cards go with it."
 	finished  = "done"
 	asking    = "needs_decision"
 	nudge     = "hq restarted. If you were waiting on the user's answer, give the same result again and change nothing. " +
@@ -311,7 +312,7 @@ const (
 		"Before the worker starts, list each choice the task leaves open that changes what gets built: " +
 		"one a worker would have to make without the user's word for it, " +
 		"a part of what they asked that it would leave out included. " +
-		"For each, set question to one short question for the user in plain words, " +
+		"For each, set question to one short question for the user in plain words that says what its answer changes, " +
 		"and options to two to four answers, the one you recommend first. Never guess what they meant. " +
 		"When the user's own words settle a choice, a principle of theirs or the task itself, " +
 		"put the answer they settle first and set quote to those words, copied exactly: " +
@@ -396,6 +397,43 @@ var branchState = regexp.MustCompile(
 
 // figure finds the first number in an answer that gives a task more points.
 var figure = regexp.MustCompile(`\d+(\.\d+)?`)
+
+// legends heads the answers on each kind of card, and says what words typed there do.
+var legends = map[string]string{
+	question: "Your task leaves this open. Pick an answer, or type your own: it is added to the task.",
+	decision: "Pick an answer, or type your own. The worker goes on with it.",
+	review:   "Accept, or type what to change. The worker gets your words.",
+	failure:  "Pick what hq does next, or type what the worker should do instead.",
+	approval: "Start this task? Words you type start it too, added to it as changes.",
+	proposal: "Add this task? Words you type add it too, with your words as changes.",
+	closing:  "Close this task, or keep it? Words you type keep it.",
+}
+
+// does says, under an answer's button, what it does on a card of a kind.
+var does = map[[2]string]string{
+	{review, accept}:        "Merges the pull request and closes the task.",
+	{review, retry}:         "Runs the judge and the checks on GitHub again, with no turn of the worker.",
+	{failure, retry}:        "Runs the step that stopped again.",
+	{approval, approve}:     "A worker starts it.",
+	{approval, cancel}:      "Closes it without starting it.",
+	{question, closeTask}:   ended,
+	{decision, closeTask}:   ended,
+	{review, closeTask}:     ended,
+	{failure, closeTask}:    ended,
+	{proposal, addProposal}: "Adds it to your tasks.",
+	{proposal, dismiss}:     "Adds nothing. The next review is told you dismissed it.",
+	{closing, closeTask}:    ended,
+	{closing, keepTask}:     "Keeps the task. Its other cards come back.",
+}
+
+// choices heads a card's answers with what to do on its kind of card, and says under each answer what it does.
+func choices(kind string, labels []string) choice {
+	options := make([]option, 0, len(labels))
+	for _, label := range labels {
+		options = append(options, option{Label: label, Does: does[[2]string{kind, label}]})
+	}
+	return choice{Question: legends[kind], Options: options}
+}
 
 // errNoRunner is the start of the error for a command that no runner took while its caller waited.
 var errNoRunner = errors.New("no runner")
@@ -1152,8 +1190,8 @@ type job struct {
 	site *server
 	task entry
 	at   position
-	// tree is the task's worktree, title the first line of its text, hosted its repository on GitHub or empty.
-	tree, title, hosted string
+	// tree is the task's worktree, hosted its repository on GitHub or empty.
+	tree, hosted string
 	// wrote is what the user wrote for the task in their own words, and brief the head of each prompt that says so.
 	wrote, brief string
 	// lineage is the task and each it was moved from, whose answers are its own too.
@@ -1178,7 +1216,6 @@ func (s *server) job(ctx context.Context, task entry, at position) *job {
 	if task.Machine != "" {
 		work.tree = filepath.Join(task.Dir+".hq", task.ID)
 	}
-	work.title, _, _ = strings.Cut(task.Subject, "\n")
 	// A repository on GitHub takes its work from there and lands it by pull request.
 	address, _ := work.git(ctx, task.Dir, "config", "--get", "remote.origin.url")
 	work.hosted = onGitHub(address)
@@ -1419,19 +1456,26 @@ func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, 
 	if err != nil || j.hosted == "" {
 		return shown, "", err
 	}
-	if state, link, _ := strings.Cut(j.pull(ctx), " "); state == "OPEN" {
-		return shown, link, nil
+	state, link, _ := strings.Cut(j.pull(ctx), " ")
+	if state != "OPEN" {
+		var branch string
+		branch, err = j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
+		if err != nil {
+			return shown, "", errors.New("the repository is not on a branch, so a pull request has nothing to go into")
+		}
+		// The body goes on stdin: what the user wrote can be longer than one argument may be.
+		link, err = j.gh(
+			ctx, gitTimeout, j.task.Subject,
+			"pr", "create", "--head", "hq/"+j.task.ID, "--base", branch, "--title", j.task.ID, "--body-file", "-",
+		)
+		link = link[strings.LastIndex(link, "\n")+1:]
 	}
-	branch, err := j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
-	if err != nil {
-		return shown, "", errors.New("the repository is not on a branch, so a pull request has nothing to go into")
+	// The Tasks page names the task's pull request by its number, the last part of its address.
+	number, unread := strconv.Atoi(link[strings.LastIndex(link, "/")+1:])
+	if err == nil && unread == nil {
+		j.site.amend(j.task.ID, func(stored *entry) { stored.Pull = number })
 	}
-	// The body goes on stdin: what the user wrote can be longer than one argument may be.
-	link, err := j.gh(
-		ctx, gitTimeout, j.task.Subject,
-		"pr", "create", "--head", "hq/"+j.task.ID, "--base", branch, "--title", j.task.ID, "--body-file", "-",
-	)
-	return shown, link[strings.LastIndex(link, "\n")+1:], err
+	return shown, link, err
 }
 
 // list writes the task's checklist from what the user wrote and says whether it did. A turn that fails or gives none
@@ -1459,15 +1503,15 @@ func (j *job) list(ctx context.Context) bool {
 	return true
 }
 
-// subject is the text of the card or log entry for the result the task stands at: its title, the summary when there
-// is one, the worker's report, then parts.
+// subject is the text of the card or log entry for the result the task stands at: the summary when there is one, the
+// worker's report, then parts.
 func (j *job) subject(parts ...string) string {
 	lead := ""
 	if j.at.Summary != "" {
 		lead = "In short: " + j.at.Summary
 	}
 	return strings.Join(slices.DeleteFunc(
-		slices.Concat([]string{"Task: " + j.title, lead, j.at.Report}, parts),
+		slices.Concat([]string{lead, j.at.Report}, parts),
 		func(part string) bool { return part == "" },
 	), "\n\n")
 }
@@ -1687,7 +1731,7 @@ func (j *job) sift(stated string, check reading) ([]choice, error) {
 	now := time.Now().UTC()
 	settled := entry{
 		ID: readID + j.task.ID, Kind: question, Session: j.task.ID, Dir: j.task.Dir, Repo: j.task.Repo,
-		Machine: j.task.Machine, Created: now, Answered: now, By: orchestrator, Subject: "Task: " + j.title,
+		Machine: j.task.Machine, Created: now, Answered: now, By: orchestrator,
 	}
 	for _, listed := range check.Questions {
 		asked := choice{Question: flat(listed.Question)}
@@ -1701,7 +1745,7 @@ func (j *job) sift(stated string, check reading) ([]choice, error) {
 		case asked.Question == "":
 		case len(asked.Options) > 0 && quoted(stated+j.task.Subject, listed.Quote):
 			settled.Answer += asked.Question + " Answer: " + asked.Options[0].Label + "\n"
-			settled.Subject += "\n\n" + asked.Question + "\nEvidence, in your words: " + flat(listed.Quote)
+			settled.Subject += asked.Question + "\nEvidence, in your words: " + flat(listed.Quote) + "\n\n"
 		default:
 			open = append(open, asked)
 		}
@@ -1724,15 +1768,18 @@ func (j *job) inquire(ctx context.Context, open []choice) error {
 		// The card's text names the answer the orchestrator would give, which is the first of its options.
 		text := asked.Question
 		if len(asked.Options) > 0 {
-			text += " Recommended: " + asked.Options[0].Label
+			text += "\n\nRecommended: " + asked.Options[0].Label
 		}
 		card := &held{
 			entry: entry{
 				ID: uuid.New().String(), Kind: question, Session: j.task.ID, Dir: j.task.Dir, Repo: j.task.Repo,
-				Machine: j.task.Machine, Created: time.Now().UTC(), Subject: "Task: " + j.title + "\n\n" + text,
+				Machine: j.task.Machine, Created: time.Now().UTC(), Subject: text,
 			},
 			Choices: []choice{{
-				Question: "Reply to the orchestrator", Options: append(slices.Clip(asked.Options), option{Label: closeTask}),
+				Question: legends[question],
+				Options: append(
+					slices.Clip(asked.Options), option{Label: closeTask, Does: does[[2]string{question, closeTask}]},
+				),
 			}},
 			done: make(chan string, 1),
 		}
@@ -1983,12 +2030,15 @@ func (j *job) watch(ctx, turn context.Context, end context.CancelFunc) string {
 				entry: entry{
 					ID: uuid.New().String(), Kind: failure, Session: j.task.ID, Dir: j.task.Dir, Repo: j.task.Repo,
 					Created: time.Now().UTC(), Cause: wentQuiet,
-					Subject: "Task: " + j.title + "\n\nThe worker has made no call for " + j.site.quiet.String() +
+					Subject: "The worker has made no call for " + j.site.quiet.String() +
 						". Its last call: " + cmp.Or(last.doing, "none in this turn") +
-						"\n\nRetry stops it and runs the same turn again. This card goes by itself when it makes a call.",
+						"\n\nThis card goes by itself when it makes a call.",
 				},
-				Choices: []choice{{Question: "Reply to the worker", Options: []option{{Label: retry}}}},
-				done:    make(chan string, 1),
+				Choices: []choice{{
+					Question: legends[failure],
+					Options:  []option{{Label: retry, Does: "Stops the worker and runs the same turn again."}},
+				}},
+				done: make(chan string, 1),
 			}
 			j.site.open = append(j.site.open, card)
 		}
@@ -2171,19 +2221,12 @@ func (j *job) unblocked(asked entry, card *held, fix entry) (position, bool) {
 // card is the card the result is put to the user on: its answers under a heading, and the pictures and videos of a
 // worker's question.
 func (j *job) card(asked entry) *held {
-	options := make([]option, 0, len(j.at.Options))
-	for _, label := range j.at.Options {
-		options = append(options, option{Label: label})
-	}
+	labels := slices.Clone(j.at.Options)
 	if j.at.Kind == decision || j.at.Kind == review {
-		options = append(options, option{Label: closeTask})
-	}
-	heading := "Reply to the worker"
-	if j.at.Kind == approval {
-		heading = "Start this task?"
+		labels = append(labels, closeTask)
 	}
 	card := &held{
-		entry: asked, Link: j.at.Link, Choices: []choice{{Question: heading, Options: options}}, done: make(chan string, 1),
+		entry: asked, Link: j.at.Link, Choices: []choice{choices(j.at.Kind, labels)}, done: make(chan string, 1),
 	}
 	// A worktree on another machine is not on hq's disk to be read, and a file of any other kind is not shown.
 	for _, path := range j.at.Artifacts {
