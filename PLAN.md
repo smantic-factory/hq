@@ -291,6 +291,7 @@ One line for each piece. A new piece is a new line at the end.
 - Close task on each question, decision and review card, and a typed answer that starts with a fixed phrase such as "close the task", cancel the task at once, with no worker turn and no checklist
 - A merge GitHub refuses for a conflict, after the orchestrator's or his Accept, merges `origin`'s branch into the work again with no card: a clash goes to the worker, and a clean merge is pushed, checked and merged. The webhook covers only work waiting on its card
 - CI checks the commandments a machine can: the new lints in `.golangci.yml`, `deadcode`, and comments of two lines at most with no ticket references
+- hq's merge reads `.gitattributes` from the two commits it merges, given to git on stdin, since git 2.39 reads it only from the repository's checkout, which on the host predated the union driver for `PLAN.md` and `README.md` and so sent tasks back for conflicts git merge would not have
 
 ### Tests
 

@@ -569,6 +569,7 @@ A conflict in step 1 is the one exception. `hq` leaves the merge open in the wor
 - The task's branch then holds a merge of your branch. The files listed, the diff the judge reads and the GitHub link all start from the commit of yours that was merged in, so they show the worker's change alone.
 - On GitHub, a push to your branch while the work waits on its card is checked for a conflict too, through the webhook in [Conflicts GitHub tells hq of](#conflicts-github-tells-hq-of).
 - On GitHub, a merge GitHub refuses because the pull request conflicts with your branch, or is behind it, puts no card to you either, whether the orchestrator or your Accept made it. GitHub merges without the merge drivers in `.gitattributes`, onto your branch as it is by then, so `hq` runs the steps again: it merges GitHub's copy of your branch into the work, and what clashes goes to the worker as above. A merge with no clash is pushed to the pull request, and merged once its checks pass. After three passes, the work is your card, with cause `conflict`.
+- `hq`'s own merge uses the merge drivers in `.gitattributes` as the work and your branch hold them, not as the repository's checkout does, so a checkout made before a driver was added does not turn a merge into a conflict.
 - A merge GitHub refuses for any other reason, such as a branch rule, is your card. It says the reason is not a conflict and gives what GitHub said.
 
 ### Order

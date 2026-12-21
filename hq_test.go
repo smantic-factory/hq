@@ -2675,6 +2675,49 @@ func TestConflictWithTheRepositoryGoesBackToTheWorkerAndItsResolutionIsMerged(t 
 	assert.Contains(t, calls(t, bare), "pr merge hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(ended))+" --repo acme/greet\n")
 }
 
+func TestTwoTasksThatEachAddALineToTheEndOfAListInPlanBothMerge(t *testing.T) {
+	const plan = "# Plan\n\n## Built beyond the first plan\n\n- Cards.\n\n## Decided by Tyler\n\n- Go.\n"
+	identity(t)
+	turns := agents(t)
+	repo, bare := hub(t)
+	// main gains .gitattributes after the repository was checked out, so its checkout has none, as on hq's own host.
+	other := t.TempDir()
+	require.NoError(t, exec.Command("git", "clone", "-q", "-b", "main", bare, other).Run())
+	commit(t, other, ".gitattributes", "PLAN.md merge=union\n")
+	commit(t, other, "PLAN.md", plan)
+	require.NoError(t, exec.Command("git", "-C", other, "push", "-q", "origin", "main").Run())
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	first := assign(t, started, cookie, greetingTask, repo)
+	firstWorker := begin(t, turns, first)
+	second := assign(t, started, cookie, greetingTask, repo)
+	secondWorker := begin(t, turns, second)
+	// Each records its work as CLAUDE.md says: a new line at the end of the list it belongs to.
+	commit(t, firstWorker.dir, "PLAN.md", strings.Replace(plan, "- Cards.\n", "- Cards.\n- First.\n", 1))
+	commit(t, secondWorker.dir, "PLAN.md", strings.Replace(plan, "- Cards.\n", "- Cards.\n- Second.\n", 1))
+
+	firstWorker.print <- typed(greetingDone)
+	next(t, turns).print <- typed(passed)
+	require.Eventually(t, func() bool { return strings.Contains(calls(t, bare), "pr merge hq/"+first+" ") }, patience, tick)
+	// GitHub merges the first pull request into main, and, blind to merge drivers, finds the second conflicts with it.
+	require.NoError(t, exec.Command("git", "--git-dir", bare, "update-ref", "refs/heads/main", "refs/heads/hq/"+first).Run())
+	tip, err := exec.Command("git", "--git-dir", bare, "rev-parse", "main").Output()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.clash"), tip, 0o600))
+
+	secondWorker.print <- typed(greetingDone)
+
+	// hq merges main into the second task's work with no conflict, so the next turn is its judge, not a send-back.
+	// Once GitHub refuses, hq pushes that merge and has it merged.
+	judge := next(t, turns)
+	assert.NotContains(t, judge.flags, "--resume\n"+second+"\n")
+	judge.print <- typed(passed)
+	require.Eventually(t, func() bool { return strings.Count(calls(t, bare), "pr merge hq/"+second+" ") == 2 }, patience, tick)
+	merged, err := exec.Command("git", "--git-dir", bare, "show", "refs/heads/hq/"+second+":PLAN.md").Output()
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(plan, "- Cards.\n", "- Cards.\n- Second.\n- First.\n", 1), string(merged))
+}
+
 func TestConflictFoundOnTheUsersAcceptGoesBackToTheWorker(t *testing.T) {
 	identity(t)
 	turns := agents(t)

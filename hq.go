@@ -1229,8 +1229,13 @@ func (j *job) merged(ctx context.Context, before, head string) (string, string, 
 	if err == nil {
 		return head, "", nil
 	}
-	printed, err := j.git(
-		ctx, j.task.Dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", before, head,
+	// git reads .gitattributes, and so the union driver, from the repository's checkout, which can be stale or absent.
+	// Those of both commits are given on stdin, the work's last as git merge in its clone would let them win.
+	theirs, _ := j.git(ctx, j.task.Dir, "show", head+":.gitattributes")
+	ours, _ := j.git(ctx, j.task.Dir, "show", before+":.gitattributes")
+	printed, err := j.limited(
+		ctx, gitTimeout, j.task.Machine, j.task.Dir, theirs+"\n"+ours+"\n", "git", "-c", "core.attributesFile=/dev/stdin",
+		"merge-tree", "--write-tree", "--name-only", "--no-messages", before, head,
 	)
 	written, clashing, _ := strings.Cut(printed, "\n")
 	switch {
