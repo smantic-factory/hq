@@ -380,9 +380,8 @@ func fakes(t *testing.T, ordering, summing, reading, listing bool) (<-chan turn,
 		fake.Close()
 	})
 	bin := t.TempDir()
-	// The script hands the run to the test: its flags and directory as headers, the prompt as the body.
-	// Like the real one it has a child of its own, and it leaves a marker once it has been told to stop.
-	// What the test prints as exit:<status> on its first line ends the run with that status and the rest on stderr.
+	// The script hands the test its flags and directory as headers and the prompt as the body, has a child as the real
+	// one does, and marks when told to stop. A reply of exit:<status> ends it with that status and the rest on stderr.
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+
 		`out="$0.$$"`+"\n"+
 		`trap 'touch "$0.stopped"; rm -f "$out"; exit 143' TERM`+"\n"+
@@ -561,12 +560,8 @@ func origin(t *testing.T, repo, url string) string {
 // pullRequest is the address the fake gh gives every pull request it opens.
 const pullRequest = "https://github.com/acme/greet/pull/1"
 
-// github puts a fake gh first on PATH. It writes each call's arguments, one line per call, to <bare>/gh.calls.
-// A test steers it with files in bare. The commit has one Actions run, 7, unless gh.runs lists others;
-// gh.conclusion is how it ended (success otherwise) and gh.log what --log-failed prints; gh.unreadable makes
-// run watch fail with what it holds, and gh.offline makes that many calls of it find GitHub out of reach; gh.refused makes pr merge fail. gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
-// gh.token is the GH_TOKEN its last call was started with. Every run is of workflow 11, and gh.base is how the latest run of it on another commit ended, with no run there unless it is given.
-// gh.moves lists commits already in bare, one a line: each run watch points main at the next, as another merge would, and one marked unstarted empties gh.runs too.
+// github puts a fake gh first on PATH, which adds each call's arguments as a line to <bare>/gh.calls and its GH_TOKEN
+// to gh.token. A test steers it with the gh.* files in bare, each described where the script reads it.
 func github(t *testing.T, bare string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -575,14 +570,25 @@ func github(t *testing.T, bare string) {
 		`echo "$*" >> "$at.calls"`+"\n"+
 		`echo "$GH_TOKEN" > "$at.token"`+"\n"+
 		`case "$1 $2" in`+"\n"+
+		// gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
 		`"pr view") cat "$at.state.${3#hq/}" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;;`+"\n"+
 		`"pr create") cat > "$at.body"; echo "OPEN `+pullRequest+`" > "$at.state.${4#hq/}"; echo `+pullRequest+` ;;`+"\n"+
+		// gh.runs lists the commit's Actions runs, 7 otherwise; gh.base is how the latest run of workflow 11 on another
+		// commit ended, with no run there unless it is given.
 		`"run list") case "$*" in *--workflow*) cat "$at.base" 2>/dev/null ;; *) cat "$at.runs" 2>/dev/null || echo 7 ;; esac ;;`+"\n"+
+		// gh.moves lists commits already in bare: each watch points main at the next, as another merge would, and one
+		// marked unstarted empties gh.runs too.
 		`"run watch") if [ -s "$at.moves" ]; then line=$(head -n 1 "$at.moves"); git --git-dir="`+bare+`" update-ref refs/heads/main "${line%% *}"; tail -n +2 "$at.moves" > "$at.moves.next"; mv "$at.moves.next" "$at.moves"; case "$line" in *" unstarted") : > "$at.runs" ;; esac; fi`+"\n"+
+		// gh.offline makes that many watches find GitHub out of reach; gh.unreadable makes one fail with what it holds.
 		`if [ -s "$at.offline" ]; then n=$(cat "$at.offline"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$at.offline"; printf "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n" >&2; exit 1; fi; fi`+"\n"+
 		`if [ -f "$at.unreadable" ]; then cat "$at.unreadable" >&2; exit 1; fi ;;`+"\n"+
+		// gh.conclusion is how the run ended, success otherwise, and gh.log what --log-failed prints.
 		`"run view") case "$*" in *--log-failed*) cat "$at.log" ;; *workflowDatabaseId*) echo 11 ;; *) cat "$at.conclusion" 2>/dev/null || echo success ;; esac ;;`+"\n"+
-		`"pr merge") if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.${3#hq/}" ;;`+"\n"+
+		// gh.methods says whether a merge commit, a squash and a rebase are allowed, as repo view prints it.
+		`"repo view") cat "$at.methods" 2>/dev/null || echo "true true true" ;;`+"\n"+
+		// gh.clash points main at the commit it names and fails the merge as GitHub does on a conflict; gh.refused fails it.
+		`"pr merge") if [ -f "$at.clash" ]; then git --git-dir="`+bare+`" update-ref refs/heads/main "$(cat "$at.clash")"; rm "$at.clash"; echo "X Pull request acme/greet#1 is not mergeable: the merge commit cannot be cleanly created." >&2; exit 1; fi`+"\n"+
+		`if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.${3#hq/}" ;;`+"\n"+
 		"esac\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
@@ -1791,10 +1797,36 @@ func TestMergeGitHubRefusesGetsNoTaskToUnblockIt(t *testing.T) {
 	worker.print <- typed(greetingDone)
 	next(t, turns).print <- typed(passed)
 
-	// A refused merge is a review the change must pass, so it is the user's alone.
-	waitForCard(t, started, cookie, "Not merged: GitHub refused to merge the pull request.")
+	// A refused merge is a review the change must pass, so it is the user's alone, and the card gives GitHub's reason.
+	waitForCard(t, started, cookie, "Not merged: GitHub refused to merge the pull request.\nIts reason is not a conflict, so a worker cannot put it right. GitHub said:\n")
+	assert.Contains(t, page(started, cookie, "/").body, "Pull request is not mergeable")
 	assert.Empty(t, fixFor(t, started, id))
 	assert.Empty(t, turns)
+}
+
+func TestRetryOnARefusedMergeMergesByAMethodTheRepositoryAllows(t *testing.T) {
+	turns := agents(t)
+	repo, bare := hub(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greet.go", greetingCode)
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.refused"), []byte("Merge commits are not allowed on this repository"), 0o600))
+	worker.print <- typed(greetingDone)
+	next(t, turns).print <- typed(passed)
+	refused := waitForCard(t, started, cookie, "Not merged: GitHub refused to merge the pull request.")
+	// The repository now allows only squash merges, as one whose merge commits were turned off does.
+	require.NoError(t, os.Remove(filepath.Join(bare, "gh.refused")))
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.methods"), []byte("false true false\n"), 0o600))
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {refused}, "q0": {"Retry"}}).status)
+
+	next(t, turns).print <- typed(passed)
+	require.Eventually(t, func() bool {
+		return strings.Contains(calls(t, bare), "pr merge hq/"+id+" --squash --match-head-commit ")
+	}, patience, tick)
+	assert.Equal(t, 2, strings.Count(calls(t, bare), "pr merge"))
 }
 
 func TestWorkTheOrchestratorCannotVouchForGoesToTheUserUnjudged(t *testing.T) {
@@ -2727,6 +2759,71 @@ func TestConflictFoundOnTheUsersAcceptGoesBackToTheWorker(t *testing.T) {
 	assert.Equal(t, "Good day!\n", string(kept))
 }
 
+func TestAcceptGitHubRefusesForAConflictIsMergedAgainWithoutACard(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// landed is the file that work merged on GitHub just before the merge changes, and told whether that sends the worker to resolve it.
+		landed string
+		told   bool
+	}{
+		{"SameLinesGoToTheWorker", "greeting.txt", true},
+		{"OtherFilesAreMergedByHq", "notes.txt", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity(t)
+			turns := agents(t)
+			repo, bare := hub(t)
+			commit(t, repo, "greeting.txt", "Hello\n")
+			require.NoError(t, exec.Command("git", "-C", repo, "push", "-q", "origin", "main").Run())
+			landed := ahead(t, bare)(test.landed, "Good day\n")
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.clash"), []byte(landed), 0o600))
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			worker.print <- typed(greetingDone)
+			next(t, turns).print <- typed(`{"meets":true,"nothing_extra":true,"low_risk":false,"certain":true,"why":"greeting.txt is read by the sign-in page."}`)
+			review := waitForCard(t, started, cookie, "greeting.txt is read by the sign-in page.")
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+			// GitHub's refusal puts no card to the user: hq merges the branch GitHub has into the work again.
+			if test.told {
+				told := next(t, turns)
+				assert.Contains(t, told.flags, "--resume\n"+id+"\n")
+				assert.True(t, strings.HasPrefix(told.stdin, "hq checked your work and did not accept it. Put this right, then report again.\n\n"+
+					"Not merged: the repository's branch changed the same lines as the work. hq has left the merge open in the worktree, with conflicts in:\ngreeting.txt\n"))
+				assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+				commit(t, told.dir, "greeting.txt", "Good day!\n")
+				ended, err := exec.Command("git", "-C", told.dir, "rev-parse", "HEAD").Output()
+				require.NoError(t, err)
+				told.print <- typed(greetingDone)
+				next(t, turns).print <- typed(passed)
+				// The resolution is pushed, its checks pass and the merge is made again.
+				require.Eventually(t, func() bool {
+					return strings.Contains(calls(t, bare), "pr merge hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(ended))+" --repo acme/greet\n")
+				}, patience, tick)
+				assert.Contains(t, calls(t, bare), "run list --commit "+strings.TrimSpace(string(ended))+" ")
+			} else {
+				tip := pushedMerge(t, bare, id)
+				require.Eventually(t, func() bool {
+					return strings.Contains(calls(t, bare), "pr merge hq/"+id+" --merge --match-head-commit "+tip+" --repo acme/greet\n")
+				}, patience, tick)
+				assert.Contains(t, calls(t, bare), "run list --commit "+tip+" ")
+				parent, err := exec.Command("git", "--git-dir="+bare, "rev-parse", "hq/"+id+"^2").Output()
+				require.NoError(t, err)
+				assert.Equal(t, landed, strings.TrimSpace(string(parent)))
+			}
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+			}, patience, tick)
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
 // pushedTo is the body of GitHub's push event for acme/greet's main branch.
 const pushedTo = `{"ref":"refs/heads/main","repository":{"full_name":"acme/greet"}}`
 
@@ -3581,6 +3678,49 @@ func TestFinishedWorkIsPushedToTheTasksOwnBranchForReview(t *testing.T) {
 	}
 }
 
+func TestDecisionCardLinksItsTasksOpenPullRequest(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// state is what the fake gh says of a pull request, and own whether that pull request is from this task's branch.
+		state  string
+		own    bool
+		linked bool
+	}{
+		{"Open", "OPEN " + pullRequest, true, true},
+		{"Merged", "MERGED " + pullRequest, true, false},
+		{"Closed", "CLOSED " + pullRequest, true, false},
+		{"None", "", true, false},
+		{"AnotherTasks", "OPEN " + pullRequest, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo := repository(t)
+			bare := origin(t, repo, "git@github.com:acme/greet.git")
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			owner := id
+			if !test.own {
+				owner = uuid.New().String()
+			}
+			if test.state != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.state."+owner), []byte(test.state+"\n"), 0o600))
+			}
+
+			worker.print <- typed(greetingAsk)
+
+			waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+			queue := page(started, cookie, "/").body
+			if test.linked {
+				assert.Contains(t, queue, `<a class="review" href="`+pullRequest+`">Review on GitHub</a>`)
+			} else {
+				assert.NotContains(t, queue, "Review on GitHub")
+			}
+		})
+	}
+}
+
 // A repository whose origin is not GitHub's has no pull request: accepted work is pushed to its branch.
 func TestAcceptedWorkLandsOnOriginOnlyAsAStepOnFromWhatOriginHolds(t *testing.T) {
 	for _, test := range []struct {
@@ -3964,6 +4104,49 @@ func TestPullRequestWithoutChecksIsMerged(t *testing.T) {
 				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
 			}, patience, tick)
 			assert.Contains(t, calls(t, bare), "pr merge hq/"+id+" ")
+		})
+	}
+}
+
+func TestPullRequestIsMergedByAMethodTheRepositoryAllows(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// methods is whether the repository allows a merge commit, a squash and a rebase.
+		methods string
+		// flag is the method hq merges with, and card what it says when it finds none.
+		flag, card string
+	}{
+		{"MergeCommit", "true true true", "--merge", ""},
+		{"SquashOnly", "false true false", "--squash", ""},
+		{"RebaseOnly", "false false true", "--rebase", ""},
+		{"None", "false false false", "", "Not merged: hq could not read which merge methods the repository allows: false false false"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo := repository(t)
+			bare := origin(t, repo, "git@github.com:acme/greet.git")
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			worker.print <- typed(greetingDone)
+			review := waitForCard(t, started, cookie, "go test passes")
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.runs"), nil, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.methods"), []byte(test.methods+"\n"), 0o600))
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+			if test.card != "" {
+				waitForCard(t, started, cookie, test.card)
+				assert.Contains(t, calls(t, bare), "repo view acme/greet --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed ")
+				assert.NotContains(t, calls(t, bare), "pr merge")
+				return
+			}
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+			}, patience, tick)
+			assert.Contains(t, calls(t, bare), "pr merge hq/"+id+" "+test.flag+" --match-head-commit ")
 		})
 	}
 }
@@ -4532,6 +4715,25 @@ func TestChecklistIsGivenToTheWorkerAndHeldToByTheJudge(t *testing.T) {
 
 	require.Eventually(t, func() bool { return strings.Contains(calls(t, bare), "pr merge hq/"+id+" ") }, patience, tick)
 	assert.Empty(t, turns)
+}
+
+func TestChecklistHoldsNothingOnTheStateOfTheBranch(t *testing.T) {
+	turns, lists := clerks(t)
+	repo, _ := hub(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	task := greetingTask + "\n\nChanges you asked for:\nFix merge conflicts"
+	id := assign(t, started, cookie, task, repo)
+
+	// Items a judge of the diff cannot settle are dropped. hq finds out itself whether the branch merges and its checks pass.
+	list := next(t, lists)
+	assert.Contains(t, list.stdin, "Changes you asked for:\nFix merge conflicts\n")
+	list.print <- typed(`{"criteria":["` + markItem + `","The branch has no merge conflicts with the current origin main branch",` +
+		`"The change is left ready for hq's usual Accept","CI checks pass","The work merges cleanly into main","` + aloneItem + `"]}`)
+
+	// The user's request still reaches the worker in the task's text.
+	worker := begin(t, turns, id)
+	assert.Equal(t, task+"\n\nhq checks your finished work against this list:\n- "+markItem+"\n- "+aloneItem, worker.stdin)
 }
 
 func TestAnswerToAWorkersQuestionIsHeldToByTheChecklistAndTheJudge(t *testing.T) {

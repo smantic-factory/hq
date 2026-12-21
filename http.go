@@ -225,7 +225,7 @@ type option struct {
 // held is an open ask: a worker's hook request or result waiting for the phone or the orchestrator to settle it.
 type held struct {
 	entry
-	// Link is where a worker's finished work can be read on GitHub. Other cards have none.
+	// Link is the task's open pull request on GitHub, on a review or a worker's question. Other cards have none.
 	Link    string
 	Choices []choice
 	tool    string
@@ -1490,12 +1490,13 @@ func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 			offered = append(offered, project{dir, cmp.Or(named(tasks, dir), dir)})
 		}
 	}
-	// Then the user's own repositories on GitHub, less those already cloned here.
+	// Then the GitHub repositories its login owns or is a collaborator on, less those already cloned here.
 	// One gh cannot list leaves the list as it was.
 	waited, stop := context.WithTimeout(r.Context(), unanswered)
 	listed, err := s.run(
 		waited, "", "", "", "",
-		"gh", "api", "--cache", listing, "--paginate", "user/repos?affiliation=owner&per_page=100", "--jq", ".[].full_name",
+		"gh", "api", "--cache", listing, "--paginate", "user/repos?affiliation=owner,collaborator&per_page=100",
+		"--jq", ".[].full_name",
 	)
 	stop()
 	var github []string
@@ -2244,8 +2245,9 @@ func evaluated(logged []entry) time.Time {
 // evaluate has the orchestrator review the tasks closed since its last review, logs what it found and puts the tasks it
 // proposes on the Queue. The caller holds s.reviewing, and started is called as the orchestrator's turn starts.
 func (s *server) evaluate(ctx context.Context, started func()) error {
-	since := time.Now().UTC()
 	s.mu.Lock()
+	// Taken under the lock a task is closed under, so a task read here as closed closed before the review started.
+	since := time.Now().UTC()
 	tasks, err := answered(s.tasks)
 	logged, failed := answered(s.asks)
 	s.mu.Unlock()

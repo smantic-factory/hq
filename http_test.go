@@ -2199,14 +2199,16 @@ func TestTasksPagePicksARepositoryFromAListOrTakesAnother(t *testing.T) {
 	assert.Contains(t, page(started, cookie, "/tasks").body, `<select name="dir" aria-label="Repository"><option value="`+picked+`">`+picked+`</option><option value="`+typed+`">`+typed+`</option><option value="(another)">Another repository…</option></select>`)
 }
 
-func TestTasksPageOffersTheUsersGitHubRepositoriesAndClonesOneWhenPicked(t *testing.T) {
+func TestTasksPageOffersTheGitHubRepositoriesItsLoginWorksInAndClonesOneWhenPicked(t *testing.T) {
 	turns := agents(t)
 	source, bin, store := repository(t), t.TempDir(), t.TempDir()
-	// The fake gh lists two repositories and clones any from source, writing each call's arguments to gh.calls.
+	// The fake gh's login owns acme/greet and is a collaborator on acme/shop, as a machine account is on its owner's
+	// repositories. It lists them as GitHub does by affiliation, clones any from source, and logs each call to gh.calls.
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+
 		`echo "$*" >> "$0.calls"`+"\n"+
 		`case "$1 $2" in`+"\n"+
-		`"api --cache") printf 'acme/greet\nacme/shop\n' ;;`+"\n"+
+		`"api --cache") case "$*" in *affiliation=*owner*) echo acme/greet ;; esac`+"\n"+
+		`  case "$*" in *affiliation=*collaborator*) echo acme/shop ;; esac ;;`+"\n"+
 		`"repo clone") git clone -q `+source+` "$4" ;;`+"\n"+
 		"esac\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,7 +220,10 @@ const (
 		"Write the checklist hq gives it and a judge holds its finished change to: " +
 		"two to six short conditions, each one a reviewer can check by reading the change, " +
 		"and each one something the user's own words ask for. " +
-		"Add nothing they did not ask for, and leave out how the worker should go about it."
+		"Add nothing they did not ask for, and leave out how the worker should go about it. " +
+		"Never write a condition about merge conflicts, CI or check results, or readiness to merge, " +
+		"even when the user asks to fix conflicts: the judge reads only the diff, and hq finds those out itself. " +
+		"Write only conditions on what the change itself does."
 	criteriaSchema = `{"type":"object","properties":{"criteria":{"type":"array","items":{"type":"string"}}},` +
 		`"required":["criteria"]}`
 	// A longer list would be a plan, not a check. Items past this are dropped.
@@ -352,6 +356,16 @@ const (
 // models are the ones the orchestrator may name for a task. Anything else it writes is dropped, since the choice spends
 // the user's money.
 var models = []string{sonnet, opus}
+
+// branchState matches a checklist item on whether the branch merges, its checks pass or it is ready to merge, which a
+// judge of the diff cannot settle.
+var branchState = regexp.MustCompile(
+	`(?i)\b(has|have|with|leaves?|left) no (merge )?conflicts|\b(no|without|free of) merge conflicts|` +
+		`\bconflicts? with (the )?(current |latest )?(origin|main|base|upstream)|` +
+		`conflicts (are|were|have been) resolved|\bmerges? cleanly|\bmergeable|` +
+		`\bready (to|for)\b.{0,30}\b(merg|accept)|` +
+		`\b(CI|checks?|builds?) (all )?(pass|succeed|are green|is green)|\bpass(es)? (CI|(the |all )?checks)`,
+)
 
 // errNoRunner is the start of the error for a command that no runner took while its caller waited.
 var errNoRunner = errors.New("no runner")
@@ -1377,7 +1391,8 @@ func (j *job) list(ctx context.Context) bool {
 	}
 	criteria := []string{}
 	for _, item := range written.Criteria {
-		if item = flat(item); item != "" && len(criteria) < criteriaLimit {
+		// An item on the state of the branch, which no diff shows, is dropped. The user's words still reach the worker.
+		if item = flat(item); item != "" && !branchState.MatchString(item) && len(criteria) < criteriaLimit {
 			criteria = append(criteria, item)
 		}
 	}
@@ -1519,7 +1534,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 	_, missing := j.limited(ctx, gitTimeout, j.task.Machine, "", "", "test", "-e", filepath.Join(j.tree, ".git"))
 	if missing == nil || ctx.Err() != nil || j.task.Session != "" || j.task.Unblocks != "" || j.task.Moved != "" ||
 		!j.task.Start.IsZero() {
-		return j.at, false, nil
+		return j.at, false, nil //nolint:nilerr // a work tree not made yet is an answer, not a failure
 	}
 	j.site.mu.Lock()
 	document, exchanges, _ := j.site.said()
@@ -1550,7 +1565,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 			return j.at, true, ctx.Err()
 		}
 	case err != nil:
-		return position{
+		return position{ //nolint:nilerr // the failure is reported to the user in the position
 			Phase: waiting, By: device, Turn: j.at.Turn, Kind: failure,
 			Report:  "The orchestrator could not read the task before its worker started: " + err.Error(),
 			Options: []string{retry}, Cause: toolFailed,
@@ -1891,6 +1906,12 @@ func (j *job) submit(ctx context.Context, run result, failed error) position {
 		}
 	case run.Status == asking:
 		next.Kind, next.Options, next.Artifacts = decision, run.Options, run.Artifacts
+		// A question links the task's own pull request while that is open, so earlier work can be read beside it.
+		if j.hosted != "" {
+			if state, link, _ := strings.Cut(j.pull(ctx), " "); state == "OPEN" {
+				next.Link = link
+			}
+		}
 	// Accept is offered only for work the worker itself calls finished.
 	case run.Status != finished:
 		next.Kind, next.Options, next.Cause = failure, []string{retry}, runFailed
@@ -2412,8 +2433,14 @@ func (m *merge) pass(ctx context.Context, number int) string {
 	if number > 1 {
 		pushed = m.tip
 	}
+	// GitHub merges only by a method the repository allows: a merge commit first, then a squash, then a rebase.
+	var method string
 	if m.hosted != "" {
 		note = m.checks(ctx, pushed)
+		if note != "" {
+			return note
+		}
+		method, note = m.method(ctx)
 		if note != "" {
 			return note
 		}
@@ -2435,16 +2462,46 @@ func (m *merge) pass(ctx context.Context, number int) string {
 	// never cut off by a cancel.
 	printed, err := m.gh(
 		context.WithoutCancel(ctx), gitTimeout, "",
-		"pr", "merge", "hq/"+m.task.ID, "--merge", "--match-head-commit", pushed,
+		"pr", "merge", "hq/"+m.task.ID, method, "--match-head-commit", pushed,
 	)
 	if err != nil && !strings.HasPrefix(m.pull(ctx), "MERGED ") {
 		if m.at.By == orchestrator {
 			_ = os.Remove(filepath.Join(m.site.asks, m.asked.ID+".md"))
 		}
+		said := err.Error() + "\n" + printed
+		// GitHub merges without the repository's own merge drivers, onto its branch as it is by then. hq merges that
+		// branch in again: what then clashes goes to the worker, and a clean merge is pushed, checked and merged.
+		if strings.Contains(said, "cannot be cleanly created") || strings.Contains(said, "has merge conflicts") ||
+			strings.Contains(said, "not up to date with the base branch") {
+			m.moved, m.at.Cause = true, conflicted
+			return "Not merged: GitHub still says the pull request conflicts with the repository's branch, after hq merged " +
+				"that branch into the work " + strconv.Itoa(unattended) + " times without a conflict.\n" + said
+		}
 		m.at.Cause = mergeRefused
-		return "Not merged: GitHub refused to merge the pull request.\n" + err.Error() + "\n" + printed
+		return "Not merged: GitHub refused to merge the pull request.\n" +
+			"Its reason is not a conflict, so a worker cannot put it right. GitHub said:\n" + said
 	}
 	return ""
+}
+
+// method is gh's flag for the first merge method the repository on GitHub allows. It returns why there is none.
+func (m *merge) method(ctx context.Context) (string, string) {
+	allowed, err := m.limited(
+		ctx, gitTimeout, m.task.Machine, m.task.Dir, "", "gh", "repo", "view", m.hosted,
+		"--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed",
+		"--jq", `[.mergeCommitAllowed, .squashMergeAllowed, .rebaseMergeAllowed] | map(tostring) | join(" ")`,
+	)
+	for index, flag := range []string{"--merge", "--squash", "--rebase"} {
+		if err == nil && slices.Index(strings.Fields(allowed), "true") == index {
+			return flag, ""
+		}
+	}
+	if err != nil {
+		allowed += "\n" + err.Error()
+	}
+	m.at.Cause = toolFailed
+	m.own = "hq could not read which merge methods the repository allows: " + strings.TrimSpace(allowed)
+	return "", "Not merged: " + m.own
 }
 
 // locate finds the two ends of the merge: the repository's branch, with the checkout brought level with origin when
@@ -2885,9 +2942,8 @@ func (m *merge) forward(ctx context.Context) string {
 	if err == nil {
 		return ""
 	}
-	// A push origin refused, or a fast-forward refused before any push, runs again when the branch it went onto moved.
-	// Once the push has gone through, origin holds the work, and a second pass would land it twice.
-	// A branch that cannot be read is no sign that it moved: the refusal stands.
+	// A refused push or fast-forward runs again once its branch moved; after the push went through, a second pass would
+	// land the work twice. A branch that cannot be read is no sign that it moved, so the refusal stands.
 	now, unread := m.git(ctx, m.task.Dir, "rev-parse", "HEAD")
 	if m.pushing {
 		var listed string

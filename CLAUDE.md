@@ -43,7 +43,7 @@ Many tasks run side by side in this repository, and nearly all of them edit thes
 - Assert the correct behaviour only. Never assert something that is wrong, even to pin a bug.
 - No `time.Sleep`. Wait on an event.
 - Error cases are table-driven: `for _, test := range []struct {`.
-- `require` for what the test cannot go on without, `assert` for comparisons. No message argument on either. `require.ErrorContains`, not `Contains` on `err.Error()`.
+- `require` for what the test cannot go on without, `assert` for comparisons. No message argument on either. Assert the error with `require.ErrorIs` or `require.ErrorAs`, never its message.
 - No `t.Log`. Write a comment.
 - Never run the real `claude` from a test. Tests put a fake `claude` first on `PATH`.
 - Code that cannot be reached through the public interface is removed.
@@ -64,10 +64,10 @@ Many tasks run side by side in this repository, and nearly all of them edit thes
 ## Before a commit
 
 ```sh
-go vet ./... && go test -race ./... && golangci-lint run ./...
+go vet ./... && go test -race ./... && golangci-lint run ./... && .github/scripts/check-comments
 ```
 
-Use `golangci-lint` with the standard config in `.golangci.yml`. Commit titles start with `hq: `.
+Use `golangci-lint` with the standard config in `.golangci.yml`. CI runs the same, plus `deadcode -test ./...`, which must print nothing. Commit titles start with `hq: `.
 
 ## Running it
 

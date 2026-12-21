@@ -95,7 +95,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 - "Any of my GitHub repos should be chooseable from the task list". The Tasks page lists his GitHub repositories beside the folders, and `hq` clones the one he picks.
 - "Our workflow needs to work with any GitHub repo, and most GitHub repos don't allow force pushing master, every deploy needs to be a pull request." On GitHub, work lands only through its pull request. The one forced push is to the task's own `hq/<task id>` branch.
-- "Incorrect is never escalated unless it fails 3 times." Work the judge finds wrong or doing more than was asked goes back to its worker even when it also calls it risky. Only right work that is risky comes to him.
+- "Incorrect is never escalated unless it fails 3 times." Work the judge finds wrong or doing more than was asked goes back to its worker even when it also calls it risky. Only right work that is risky comes to him. The three tries were replaced on 2026-12-20: see that date.
 - "I don't care what lanage the code is in, remove allowlist/blocklist by language." The list of file kinds that may merge without him is gone. Links, programs, hidden files and principles still come to him, and the judge weighs build, deploy and `CLAUDE.md` changes.
 - "A change I requested changed on should be able to auto merge if the judge deems that the requested changes and original task are satisfied". The judge reads the changes he asked for on a review card as his own words, also for a task the orchestrator worded.
 - From a review of the paper "The Last Harness You'll Ever Build" (arXiv 2604.21003), which loops a worker, an evaluator and an agent that improves the worker's harness from the history of its attempts, he took all four suggestions: "I want all of 1,2,3, and 4. I want the evaluator loop to run on a schedule and it can proposal changes as tasks. Even to prompts, but require my approval". Built:
@@ -187,6 +187,23 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 - "make the pr title the task id", asked on several cards. Each pull request `hq` opens is titled with its task's id.
 
+2026-12-04:
+
+- "Tasks are stuck because I disabled merge commits on main, we can only squash and merge". Asked whether `hq` should always squash or check what each repository allows, he chose: "Check what the repo allows and use that". `hq` reads the repository's merge methods before each merge and uses one it allows.
+
+2026-12-12:
+
+- "Can we build some of our commandments into linters ci checks or hooks?" He approved checks for the commandments a machine can check, with every existing violation fixed. `.golangci.yml` adds testpackage, exhaustive, nilerr, and forbidigo on tests for `time.Sleep`, `t.Log` and asserts on error messages; CI adds `deadcode` and `.github/scripts/check-comments`.
+- Asked whether hq's rule to use `require.ErrorContains` or commandment 19 wins, he chose commandment 19: a test asserts the error with `require.ErrorIs` or `require.ErrorAs`, never its message.
+
+2026-12-20:
+
+- "Instead of rebuilding HQ, lets just improve it...." The software factory built in its place since 2026-12-07 is stopped, and its ten goals are `hq`'s: given clear goals for a project, it improves the project toward them within a budget; keeps working until a goal is met, its budget runs out or he stops it; runs on his cluster, not on GitHub Actions; brings him only important decisions, one at a time with a recommendation, at once; works under its own GitHub account, `smantic-factory`; makes and places secrets through his Bitwarden, with him only approving; lets him queue tasks while his limit is used up; runs daily and on-demand loops that propose improvements to design and UX, readable code and security; improves itself, measured by tasks finished with no regressions and no help from him; and shows the progress of long tasks live. Phase 8 below is how.
+- "We should definiltey implement budgets for tasks and the orchastrator should recomend a budget"
+- "I want to incorporate a process of maintaining a goals.md file for each individual project that the factory works on. We adopt or change goals as the project progresses, and the factory automatically builds towards completing those goals."
+- Asked whether work should come to him after three send-backs, he chose "Keep going, as you said Dec 13". His words on 2026-12-13: "I want the worker to continue working on difficult goals, so it should not give up after three tries". Send-backs never end a task; after the third in a row, `hq` opens a task to fix its own process instead of a card.
+- `hq` works under `smantic-factory`, which is added to a repository as a collaborator when a task needs it: "I guess we can add it on a case by case basis" (2026-12-12).
+
 ## Status
 
 A row of this table changes only when its phase's state changes, such as from Started to Built. What a task adds inside a phase is a new line in that phase's section under Next phases. What a task adds outside the phases is a new line at the end of "Built beyond the first plan" below.
@@ -205,6 +222,7 @@ A row of this table changes only when its phase's state changes, such as from St
 | 3 | Sweep | Not started |
 | 4 | One queue across the home and work copies | Not started |
 | 7 | Work on other machines | Built. Not yet run on a real second machine. What is built is under "7. Work on other machines" |
+| 8 | The factory's goals | Started. What is done and what is next is under "8. The factory's goals" |
 
 Phases 0 to 4 keep the numbers of the first plan. Phases 5 and 6 were added on 2026-11-14 and come before 2.
 
@@ -264,6 +282,11 @@ One line for each piece. A new piece is a new line at the end.
 - An MCP server at `POST /mcp`, behind the token, with two tools: `list_tasks`, the open tasks and the folders a new task can name, and `add_task`, which adds a task that waits for his approval
 - `hq-tui` with no code and no passphrase on a machine `hq` lets in through Tailscale: it tries `hq`'s address first, and pairs only if `hq` turns it away
 - Each pull request `hq` opens titled with its task's id
+- A review of `hq`'s work notes when it started under the same lock a task is closed under, so a task canceled as it starts is not reviewed twice
+- A decision card links its task's own pull request while it is open
+- A pull request merged by a method its repository allows, read with `gh repo view` before each merge, so a repository that allows only squash merges still merges
+- A merge GitHub refuses for a conflict, after the orchestrator's or his Accept, merges `origin`'s branch into the work again with no card: a clash goes to the worker, and a clean merge is pushed, checked and merged. The webhook covers only work waiting on its card
+- CI checks the commandments a machine can: the new lints in `.golangci.yml`, `deadcode`, and comments of two lines at most with no ticket references
 
 ### Tests
 
@@ -404,6 +427,19 @@ Open before the runner is built:
 - **Temporal is down.** Then no worker runs anywhere. Today `hq` needs nothing but its own files.
 - **The dependency.** The Temporal SDK is far larger than everything `hq` imports today.
 
+### 8. The factory's goals
+
+His decisions of 2026-12-20, in this order. Each step is proven on ripper with a real worker in a real repository.
+
+- **The machine account.** Built: the Tasks page lists the repositories its login is a collaborator on, and `hq`'s token in the cluster is `smantic-factory`'s, from Bitwarden. `smantic-factory` can push to smantic/hq and smantic/homelab, the repositories `hq`'s tasks use. Left: a worker's change pushed and merged as `smantic-factory` on ripper.
+- **goals.md.** Each repository keeps a goals.md at its root: each goal in his words, and a check that passes once it is met, or criteria the judge holds work to where no command fits. `hq` reads it from the default branch at each round, works each goal in rounds until its check passes, and follows edits to the file. A change to the file that `hq` drafts lands only on his tap.
+- **Budgets with a recommendation** for each goal and task, under the repository's share. A spent budget stops the work and asks him for more, with a recommendation. The orchestrator's turns for a goal count against it.
+- **The rules rounds run under.** No give-up after three send-backs. His Accept stands when the judge finds resolved work still faithful to his ask. The judge reads his principles. Work is judged before it is pushed (Risk 4). Every check on a commit counts, not only Actions runs.
+- **What he sees.** Each goal's progress and spend on the Tasks page, decisions pushed at once, and one evening digest of the rest.
+- **The loops.** Design and UX, readable code and security for each repository, daily and on demand, one card per idea with its recommended budget. An idea may change a project's goals.md. The review of `hq`'s own work chooses by the number of tasks finished with no regressions and no help from him.
+- **The worker boundary and secrets.** Workers cannot read `hq`'s tokens or reach Temporal. An agent makes a secret, puts it in his Bitwarden project and wires it into a deployment, with his tap the only step.
+- **`hq`'s own goals.md** holds the ten goals above, and `hq` works toward them.
+
 ### Smaller pieces
 
 - Tasks with no repository.
@@ -415,9 +451,9 @@ Open before the runner is built:
 
 Claude made these. They are his to overrule. A new call is a new line at the end.
 
-- The Tasks page lists only the GitHub repositories he owns, not those of organizations or others he can push to. A pick is cloned into `<store>/repos` on `hq`'s own machine and into `~/<owner>/<name>` on another, and a clone he made elsewhere is not matched to its entry in the list.
+- The Tasks page lists the GitHub repositories its login owns or is a collaborator on, not those of organizations. A pick is cloned into `<store>/repos` on `hq`'s own machine and into `~/<owner>/<name>` on another, and a clone he made elsewhere is not matched to its entry in the list.
 
-- A pull request is merged with a merge commit, not squashed.
+- A pull request is merged with a merge commit when the repository allows one, else squashed, else rebased.
 - On his Accept, a repository on GitHub with no checks on a pull request opened at the worker's report merges at once. The orchestrator needs a run that passed.
 - Failed checks go back to the worker three times in a row, as other findings do. Then he gets the card, whose Accept waits for the checks again, so red checks never merge.
 - A task the chat adds starts with no confirming tap.
@@ -450,6 +486,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The review proposes at most three tasks at a time, and only in repositories a task has used. It is told not to propose a change to his principles.
 - The checklist is written by a turn of the orchestrator's model before the worker's first turn, and again each time he answers a worker's question, with two to six items. A task whose first checklist turn fails has none, and a later turn that fails or gives no items leaves the list there was.
 - A checklist item the judge gives no verdict on counts as not met, and sends the work back.
+- A checklist item on merge conflicts, CI or check results, or readiness to merge is dropped by a pattern in Go, and the orchestrator's rules forbid writing one: the judge cannot settle it from the diff.
 - The rules version is a digest of the rules' text, not `hq`'s commit, so it can be recorded in tests and in a build with no git history.
 - The time a card waited is counted only while it is shown. A restart drops the time before.
 - A killed `claude` is told from one that failed by `exit status 143` in what it left. A run hq itself stopped is never tried again. A lost session is told by Claude Code's "No conversation found with session ID". Other failures still make a card at once.
