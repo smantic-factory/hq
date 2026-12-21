@@ -40,8 +40,14 @@ type entry struct {
 	Answered time.Time `yaml:"answered"`
 	By       string    `yaml:"by"`
 	Answer   string    `yaml:"answer"`
-	// Spent is what a task's worker has cost so far, in dollars as Claude Code estimates them.
+	// Spent is what the task's worker session has cost so far, in dollars as Claude Code estimates them, and Lost what
+	// its sessions that were lost had cost.
 	Spent float64 `yaml:"spent,omitempty"`
+	Lost  float64 `yaml:"lost,omitempty"`
+	// Budget is the points of the weekly limit the task may use, zero for none, and Total the points it has used: its
+	// worker's runs and the orchestrator's turns for it, over its whole life.
+	Budget float64 `yaml:"budget,omitempty"`
+	Total  float64 `yaml:"total,omitempty"`
 	// Used is how many points of the weekly limit moved while the task's worker ran, in the week that ends at Week.
 	Used float64   `yaml:"used,omitempty"`
 	Week time.Time `yaml:"week,omitempty"`

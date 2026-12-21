@@ -4575,6 +4575,243 @@ func TestWorkerStoppedAtItsShareWaitsForItsWeekToEnd(t *testing.T) {
 	assert.Empty(t, turns)
 }
 
+func TestReadRecommendsABudgetFromWhatClosedTasksUsed(t *testing.T) {
+	turns, checks := readers(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	first := assign(t, started, cookie, greetingTask, repo)
+	next(t, checks).print <- typed(`{"questions":[]}`)
+	// The weekly limit moved from 20% to 22% while the worker ran, which cost a dollar.
+	begin(t, turns, first).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Close task"}}).status)
+	second := assign(t, started, cookie, "Greet in French", repo)
+
+	read := next(t, checks)
+
+	assert.Contains(t, read.stdin, "\nTasks closed in this directory, the latest first, with the points each used:\n- cancel, 2.0 points: "+greetingTask+"\n")
+	read.print <- typed(`{"questions":[],"budget":4}`)
+	begin(t, turns, second)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 0.0 of 4 points</span>")
+}
+
+func TestReadBudgetThatIsNotAPositiveNumberIsNotKept(t *testing.T) {
+	for _, test := range []struct{ name, budget string }{
+		{"Zero", "0"},
+		{"Negative", "-3"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns, checks := readers(t)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repository(t))
+
+			next(t, checks).print <- typed(`{"questions":[],"budget":` + test.budget + `}`)
+
+			begin(t, turns, id)
+			assert.NotContains(t, page(started, cookie, "/tasks").body, " points</span>")
+		})
+	}
+}
+
+func TestWorkerIsGivenTheLesserOfWhatIsLeftOfItsBudgetAndOfItsShare(t *testing.T) {
+	turns, checks := readers(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	next(t, checks).print <- typed(`{"questions":[],"budget":10}`)
+	worker := begin(t, turns, id)
+	// No point has been measured yet, so the first run has no cap. It uses 2 points, at a dollar.
+	assert.NotContains(t, worker.flags, "--max-budget-usd")
+	worker.print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+
+	// 8 points are left of the budget, a point has cost 50 cents, and the repository has no share.
+	again := next(t, turns)
+	assert.Contains(t, again.flags, "--max-budget-usd\n4.00\n")
+	again.print <- costing(greetingAsk, "1")
+	latest := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.NotEqual(t, asked, latest)
+	// A share of 5 points, 2 of them used, leaves 3: less than the budget's 8.
+	require.Equal(t, http.StatusSeeOther, allot(started, cookie, repo, "", "5").status)
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {latest}, "q0": {"Period"}}).status)
+	assert.Contains(t, next(t, turns).flags, "--max-budget-usd\n1.50\n")
+}
+
+func TestTaskThatUsedItsBudgetAsksForMore(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// answer is the card's form: the option tapped, or the words typed.
+		answer url.Values
+		// limit is the next run's --max-budget-usd. Empty, the task closes.
+		limit string
+	}{
+		{"TheRecommendedPoints", url.Values{"q0": {"Add 2 points"}}, "1.00"},
+		{"TypedPoints", url.Values{"q0other": {"5"}}, "2.50"},
+		{"Close", url.Values{"q0": {"Close task"}}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns, checks := readers(t)
+			repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			next(t, checks).print <- typed(`{"questions":[],"budget":2}`)
+			// The first run uses 2 points, at a dollar: the whole budget.
+			begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+			asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+
+			spent := waitForCard(t, started, cookie, "This task has used its budget: 2.0 of 2 points. Recommended: add 2 points")
+			assert.Empty(t, turns)
+			test.answer.Set("id", spent)
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, test.answer).status)
+
+			if test.limit == "" {
+				require.Eventually(t, func() bool { return strings.Contains(page(started, cookie, "/tasks").body, "<span>cancel</span>") }, patience, tick)
+				assert.Empty(t, turns)
+				return
+			}
+			// The same turn runs again, with what is left once the points are added.
+			again := next(t, turns)
+			assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+			assert.Contains(t, again.flags, "--max-budget-usd\n"+test.limit+"\n")
+			assert.Equal(t, "Period", again.stdin)
+		})
+	}
+}
+
+func TestWorkerStoppedAtItsBudgetAsksForMore(t *testing.T) {
+	turns, checks := readers(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	next(t, checks).print <- typed(`{"questions":[],"budget":10}`)
+	begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+	run := next(t, turns)
+	require.Contains(t, run.flags, "--max-budget-usd\n4.00\n")
+
+	// Claude Code stops the run at its cap. The session has cost $4.90, $3.90 of it in this run, as 7.8 points moved.
+	run.print <- "stopped:" + limits(0.22, week) + "\n" + limits(0.298, week) + "\n" + `{"is_error":true,"subtype":"error_max_budget_usd","result":"","total_cost_usd":4.9}`
+
+	// The task has used its budget, by Claude Code's count, and asks for more rather than waiting for the week.
+	waitForCard(t, started, cookie, "This task has used its budget: 10.0 of 10 points.")
+	assert.NotContains(t, page(started, cookie, "/tasks").body, "starts ")
+	assert.Empty(t, turns)
+}
+
+func TestOrchestratorsTurnsForATaskCountAgainstItsBudget(t *testing.T) {
+	turns, checks := readers(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	first := assign(t, started, cookie, greetingTask, repo)
+	next(t, checks).print <- typed(`{"questions":[]}`)
+	// The first task measures a point: 2 of them cost a dollar.
+	begin(t, turns, first).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	second := assign(t, started, cookie, "Greet in French", repo)
+
+	// The orchestrator's read of the second task costs 50 cents, which is a point.
+	next(t, checks).print <- costing(`{"questions":[],"budget":3}`, "0.5")
+
+	begin(t, turns, second)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 1.0 of 3 points</span>")
+}
+
+func TestRunOfASessionStartedAfreshCountsInFull(t *testing.T) {
+	turns := agents(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	// Each run costs 50 cents a point. The first costs a dollar.
+	begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+	// The session was lost. The fresh one costs 50 cents in its first run, and a resumed run of it 50 cents more.
+	next(t, turns).print <- "exit:1\nNo conversation found with session ID: " + id
+	fresh := next(t, turns)
+	require.Contains(t, fresh.flags, "--session-id\n"+id+"\n")
+	fresh.print <- limits(0.22, week) + "\n" + limits(0.23, week) + "\n" + costing(greetingAsk, "0.5")
+	latest := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.NotEqual(t, asked, latest)
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {latest}, "q0": {"Period"}}).status)
+
+	next(t, turns).print <- limits(0.23, week) + "\n" + limits(0.24, week) + "\n" + costing(greetingAsk, "1")
+
+	last := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.NotEqual(t, latest, last)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 4.0 points</span>")
+}
+
+func TestFreshSessionThatCouldNotStartLeavesTheCostOfTheSessionAsItWas(t *testing.T) {
+	turns := agents(t)
+	repo, week := repository(t), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	// Each run costs 50 cents a point. The first costs a dollar.
+	begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+	// The resume fails before it costs anything, and the fresh session cannot start: the session is still there.
+	next(t, turns).print <- "exit:1\nAPI Error: Connection error."
+	fresh := next(t, turns)
+	require.Contains(t, fresh.flags, "--session-id\n"+id+"\n")
+	fresh.print <- "exit:1\nError: Session ID " + id + " is already in use."
+	next(t, turns).print <- typed(`{"text":"","dir":""}`)
+	failed := waitForCard(t, started, cookie, "is already in use")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {failed}, "q0": {"Retry"}}).status)
+
+	// The session's next run costs 50 cents more than the dollar it had cost.
+	next(t, turns).print <- limits(0.22, week) + "\n" + limits(0.23, week) + "\n" + costing(greetingAsk, "1.5")
+
+	last := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.NotEqual(t, asked, last)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 3.0 points</span>")
+}
+
+func TestMovedTaskKeepsItsBudget(t *testing.T) {
+	// The orchestrator's reads and its summaries of cards come, in turn, on the second channel.
+	turns, apart := fakes(t, false, true, true, false)
+	repo, other := repository(t), repository(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	earlier := assign(t, started, cookie, "Set the module up", other)
+	next(t, apart).print <- typed(`{"questions":[]}`)
+	setup := next(t, turns)
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, earlier).status)
+	stopped(t, setup)
+	id := assign(t, started, cookie, greetingTask, repo)
+	next(t, apart).print <- typed(`{"questions":[],"budget":6}`)
+	begin(t, turns, id).print <- typed(`{"status":"needs_decision","report":"The greeting is not in this repository: it is in hq.","options":["Stop here"]}`)
+	next(t, apart).print <- typed(`{"summary":"The greeting is in hq.","move":"` + other + `"}`)
+	move := waitForCard(t, started, cookie, "The greeting is not in this repository")
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {move}, "q0": {"Move this task to " + other}}).status)
+
+	waitForCard(t, started, cookie, "You moved this task here from "+repo+", with the answers you gave there.")
+	assert.Equal(t, 2, strings.Count(page(started, cookie, "/tasks").body, "<span>used 0.0 of 6 points</span>"))
+}
+
+func TestTaskToUnblockWorkHasTheBudgetTheOrchestratorGave(t *testing.T) {
+	_, started, cookie, id, asked := unblocking(t)
+	repo := strings.TrimPrefix(strings.Split(asked.stdin, "\n")[4], "- ")
+
+	asked.print <- typed(`{"text":"Make the judge answer","dir":"` + repo + `","budget":3}`)
+
+	waitForCard(t, started, cookie, "hq added a task to unblock this: Make the judge answer")
+	require.NotEmpty(t, fixFor(t, started, id))
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>used 0.0 of 3 points</span>")
+}
+
 func TestWorkerRefusedAtAUsageLimitRunsTheSameTurnOnceItResets(t *testing.T) {
 	turns := agents(t)
 	repo := repository(t)
