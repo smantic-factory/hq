@@ -909,7 +909,7 @@ func (s *server) passer(ctx context.Context) (worker.Worker, error) {
 	return passer, nil
 }
 
-// resume starts a worker for each open task in the store, the oldest first.
+// resume starts a worker for each open task in the store, the oldest first, and reads the goals of each repository.
 func (s *server) resume() error {
 	// Cards live in memory, so every open task's worker is asked again for where it stands.
 	stored, err := answered(s.tasks)
@@ -925,6 +925,14 @@ func (s *server) resume() error {
 		}
 	}
 	s.mu.Unlock()
+	// Goals edited while hq was off are read again, in each repository on hq's own machine.
+	local := slices.Concat(s.repos, dirs(slices.DeleteFunc(stored, func(task entry) bool { return task.Machine != "" })))
+	slices.Sort(local)
+	s.workers.Go(func() {
+		for _, dir := range slices.Compact(local) {
+			s.round(s.ctx, dir)
+		}
+	})
 	return nil
 }
 
@@ -1118,6 +1126,17 @@ type job struct {
 	lineage []string
 }
 
+// onGitHub is the owner and name of the repository at address on GitHub, or empty for one elsewhere. The address is
+// read as configured, before any insteadOf rewrite, and only one plainly GitHub's counts: a host with its name is not.
+func onGitHub(address string) string {
+	for _, prefix := range []string{"git@github.com:", "https://github.com/", "ssh://git@github.com/"} {
+		if path, found := strings.CutPrefix(address, prefix); found {
+			return strings.TrimSuffix(path, ".git")
+		}
+	}
+	return ""
+}
+
 // job works out what one step needs of a task: its worktree, its repository on GitHub, and what the user wrote for it.
 func (s *server) job(ctx context.Context, task entry, at position) *job {
 	work := &job{site: s, task: task, at: at, tree: filepath.Join(s.trees, task.ID)}
@@ -1126,14 +1145,9 @@ func (s *server) job(ctx context.Context, task entry, at position) *job {
 		work.tree = filepath.Join(task.Dir+".hq", task.ID)
 	}
 	work.title, _, _ = strings.Cut(task.Subject, "\n")
-	// A repository on GitHub takes its work from there and lands it by pull request. The address is read as configured,
-	// before any insteadOf rewrite, and only one plainly GitHub's counts: a host that contains its name is another site.
+	// A repository on GitHub takes its work from there and lands it by pull request.
 	address, _ := work.git(ctx, task.Dir, "config", "--get", "remote.origin.url")
-	for _, prefix := range []string{"git@github.com:", "https://github.com/", "ssh://git@github.com/"} {
-		if path, found := strings.CutPrefix(address, prefix); found {
-			work.hosted = strings.TrimSuffix(path, ".git")
-		}
-	}
+	work.hosted = onGitHub(address)
 	// The pages name a repository on GitHub by its owner and name.
 	if work.hosted != task.Repo {
 		s.amend(task.ID, func(stored *entry) { stored.Repo = work.hosted })
@@ -2390,6 +2404,10 @@ func (j *job) land(ctx context.Context, asked entry) (position, error) {
 		// A task marked done needs its worktree no more. Its branch stays, as the record of what the merge brought in.
 		if j.site.settle(j.task.ID, accept, j.at.By) == nil {
 			_, _ = j.limited(context.WithoutCancel(ctx), gitTimeout, j.task.Machine, "", "", "rm", "-rf", j.tree)
+			// What merged may meet a goal, or change the goals, so they are read again. Goals are kept on hq's machine only.
+			if j.task.Machine == "" {
+				j.site.workers.Go(func() { j.site.round(j.site.ctx, j.task.Dir) })
+			}
 		}
 		return position{Done: true}, nil
 	}
@@ -2662,7 +2680,7 @@ func (m *merge) rules(ctx context.Context) string {
 }
 
 // files is why a file the work changes may not merge without the user. A model's word alone never merges a link, a
-// program, a hidden file such as a CI workflow, or the user's principles.
+// program, a hidden file such as a CI workflow, the user's principles, or the goals at the repository's root.
 func (m *merge) files(ctx context.Context) string {
 	raw, err := m.git(ctx, m.task.Dir, "diff", "--raw", "--no-renames", "-z", m.head, m.tip)
 	if err != nil {
@@ -2703,12 +2721,14 @@ func (m *merge) files(ctx context.Context) string {
 		// Mode 100644 is an ordinary file and 000000 none: a link, a program or a nested repository is something else.
 		ordinary := at+1 < len(changed) && len(modes) == 5 && (modes[0] == ":100644" || modes[0] == ":000000") &&
 			(modes[1] == "100644" || modes[1] == "000000")
-		if !ordinary || slices.ContainsFunc(strings.Split(strings.ToLower(path), "/"), func(part string) bool {
-			return strings.HasPrefix(part, ".") || part == strings.ToLower(commandmentsFile)
-		}) {
+		if !ordinary || strings.EqualFold(path, goalsFile) || slices.ContainsFunc(
+			strings.Split(strings.ToLower(path), "/"), func(part string) bool {
+				return strings.HasPrefix(part, ".") || part == strings.ToLower(commandmentsFile)
+			},
+		) {
 			m.at.Cause = heldByRule
 			return "Not merged: " + path +
-				" is a link, a program, a hidden file or your principles, and those merge only with you."
+				" is a link, a program, a hidden file, your principles or your goals, and those merge only with you."
 		}
 	}
 	return ""
@@ -3019,6 +3039,9 @@ func (s *server) free(id string) {
 	s.hand()
 }
 
+// tokens are the variables that may hold a GitHub token, which only hq's own git and gh are given.
+var tokens = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+
 // run runs one command in dir to its end, with input on stdin, and returns what it printed.
 // A machine other than hq's own is reached through its runner. A command with an id runs there once at a time.
 func (s *server) run(ctx context.Context, machine, id, dir, input, name string, args ...string) (string, error) {
@@ -3031,7 +3054,7 @@ func (s *server) run(ctx context.Context, machine, id, dir, input, name string, 
 	if name == "claude" {
 		command.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 			key, _, _ := strings.Cut(variable, "=")
-			return slices.Contains([]string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}, key)
+			return slices.Contains(tokens, key)
 		})
 	}
 	// The whole process group is stopped: a tool the command started would outlive it and hold the output pipe open.

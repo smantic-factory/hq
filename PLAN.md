@@ -366,7 +366,7 @@ In order.
 
 - **Auto mode.** Done: workers run in auto mode.
 - **Per-project tests.** Done on 2026-11-17: each project's CI on GitHub is its tests, and `hq` runs none of its own.
-- **Worker boundary.** Next. Workers run as a second Unix user that cannot read the token, write the store or push to GitHub, or in an OS sandbox that gives the same. This should land before every personal repository and his GitHub login sit on one machine. On 2026-11-15 a token for every repository went into the `hq` pod. The workers' pod holds none, and since 2026-11-17 `hq` runs no code a worker wrote, so the token stays out of a worker's reach in the pod. A worker on a machine with his GitHub login still has it.
+- **Worker boundary.** Next. Workers run as a second Unix user that cannot read the token, write the store or push to GitHub, or in an OS sandbox that gives the same. This should land before every personal repository and his GitHub login sit on one machine. On 2026-11-15 a token for every repository went into the `hq` pod. The workers' pod holds none, and since 2026-11-17 no code a worker wrote runs in `hq`'s pod (a goal's check runs in the workers' pod), so the token stays out of a worker's reach in the pod. A worker on a machine with his GitHub login still has it.
 
 Projects stay one repository each. Tyler asked whether to use a monorepo; the advice was no, because `hq` treats the repository as the project: a worker's worktree is the whole repository, the budget is per repository, the tests run from its root, and every merge moves its one branch under the other open tasks.
 
@@ -437,7 +437,7 @@ Open before the runner is built:
 
 His decisions of 2026-12-20, in this order. Each step is proven on ripper with a real worker in a real repository.
 
-- **The machine account.** Built: the Tasks page lists the repositories its login is a collaborator on, and `hq`'s token in the cluster is `smantic-factory`'s, from Bitwarden. `smantic-factory` can push to smantic/hq and smantic/homelab, the repositories `hq`'s tasks use. Left: a worker's change pushed and merged as `smantic-factory` on ripper.
+- **The machine account.** Built: the Tasks page lists the repositories its login is a collaborator on, and `hq`'s token in the cluster is `smantic-factory`'s, from Bitwarden. `smantic-factory` can push to smantic/hq and smantic/homelab, the repositories `hq`'s tasks use. Proven on 2026-12-21: a worker's change to `hq` merged as `smantic-factory` on ripper.
 - **goals.md.** Each repository keeps a goals.md at its root: each goal in his words, and a check that passes once it is met, or criteria the judge holds work to where no command fits. `hq` reads it from the default branch at each round, works each goal in rounds until its check passes, and follows edits to the file. A change to the file that `hq` drafts lands only on his tap.
 - **Budgets with a recommendation** for each goal and task, under the repository's share. A spent budget stops the work and asks him for more, with a recommendation. The orchestrator's turns for a goal count against it.
 - **The rules rounds run under.** No give-up after three send-backs. His Accept stands when the judge finds resolved work still faithful to his ask. The judge reads his principles. Work is judged before it is pushed (Risk 4). Every check on a commit counts, not only Actions runs.
@@ -445,6 +445,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **The loops.** Design and UX, readable code and security for each repository, daily and on demand, one card per idea with its recommended budget. An idea may change a project's goals.md. The review of `hq`'s own work chooses by the number of tasks finished with no regressions and no help from him.
 - **The worker boundary and secrets.** Workers cannot read `hq`'s tokens or reach Temporal. An agent makes a secret, puts it in his Bitwarden project and wires it into a deployment, with his tap the only step.
 - **`hq`'s own goals.md** holds the ten goals above, and `hq` works toward them.
+- **goals.md** is built: `hq` reads it when it starts and after each merge in the repository, adds a task for each goal not met, and runs a goal's check where workers run, without the token. A goal with no check is met once its task merges, and the judge holds that task's work to the goal's words. Work that changes the file merges only on his Accept. Left: a goal worked until its check passes on ripper.
 
 ### Smaller pieces
 
@@ -545,6 +546,11 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - An answer the orchestrator gives when it reads a task goes to the worker and the Log page, and not to the judge or the checklist, as with a worker's question it answers.
 - Only a task the orchestrator reads before its worker starts has its choices listed: one from the Tasks page, one the review proposed, and one an agent added, once he approves it. A task the chat adds is still asked about in the chat's reply, as he decided on 2026-11-16.
 - A read that settles nothing removes the log entry of the read before it, so the Log page shows only the answers the worker is told.
+- A task for a goal in `goals.md` starts with no Approve, as he said the factory "automatically builds towards completing those goals".
+- A goal with no check is met once one task for it merges.
+- A goal whose task he canceled gets no more tasks until its words change.
+- Goals are read at each start of `hq` and after each merge in their repository, not on a timer or at a push to GitHub.
+- A goal's check runs for up to 30 minutes, the time the merge waits for checks, and one stopped then counts as failed.
 
 ## Risks
 
