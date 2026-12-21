@@ -445,6 +445,14 @@ Each card below has one line for each fact, so a new fact is a new line at the e
 - Your answers: Add task adds it in the repository the card names.
 - Your own text adds it too, with your words under "Changes you asked for:".
 - Dismiss adds nothing, and the next review is told you dismissed it.
+- A review may withdraw a proposal that has waited more than three days, when the problem it was to fix is fixed. It then leaves the Queue and shows on the Log page, answered by the orchestrator.
+
+#### `close`
+
+- When: the review of `hq`'s work finds that a decision of yours, in the repository's `PLAN.md` under "Decided by Tyler" and made since an open task was added, goes against that task. Each such task gets its own card, and only one, ever.
+- The card shows the task, your decision and the review's reason.
+- While it waits, the task's own cards, such as its worker's questions, are hidden from the Queue and send no push.
+- Your answers: Close task closes the task, as a cancel on the Tasks page does. Keep it, or your own text, keeps the task, and its cards come back.
 
 ### Review of hq's own work
 
@@ -464,6 +472,9 @@ It writes what it found on the Log page, as an `evaluation` entry, and proposes 
 - It does not propose a change to your principles. It can say in its report that one would help.
 - Each proposal says what should stop recurring once its task is done, with the count the review saw. Its card shows it under the task, and so does the review's entry on the Log page. The task's text does not carry it.
 - The next review is shown it beside each earlier proposal, with whether its task is open or how it closed, and says in its report whether what it was to stop has stopped. Its rules prefer a fix a machine checks, such as a new test or lint rule, to a line of text, and let a proposal take out a line of a CLAUDE.md or of `hq`'s rules that did not help.
+- Each review checks every proposal that has waited on you more than three days. It is shown the tasks closed in that repository since the proposal was made and the commits on the repository's branch since then, up to 30. If the problem still happens, the card gets the review's new counts. If it is fixed, the proposal is withdrawn. If the review cannot tell, the card stays and says it is not verified, and why.
+- Each review also checks every open task against your decisions in its repository's `PLAN.md`, under "Decided by Tyler", made on or after the day the task was added. A task one of them goes against gets a `close` card. A repository with no such file or heading is not checked.
+- The review's entry on the Log page says which proposals still happen, which it withdrew, which it could not verify, and which tasks it proposed to close.
 
 ### A question from another agent
 
@@ -772,6 +783,9 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - The rules version is a digest of the rules' text, not `hq`'s commit. A change to the Go rules of a merge does not change it.
 - The review sees at most the 50 latest closed tasks and its own 20 latest proposals, and the first 300 characters of each entry's text. Its proposals are a model's reading of that history, and so is the next review's word on whether a fix helped: the tasks differ, so a count before and after is no experiment.
 - A proposal says what to change and why, in one text. The task it becomes has the same text.
+- The review runs only when a task has closed since the last one, so on a day with none, no proposal is checked and no task is checked against your decisions.
+- A decision is known by the date line above it, not by when it was written: one made the day a task was added counts as made since, even if it came first. The review is shown each decision whole, and reads `PLAN.md` from the branch tasks start from, on `hq`'s own machine only.
+- Whether a proposal's problem still happens, and whether a decision goes against a task, is a model's reading of commit titles, task texts and your words. It sees no diffs.
 - The review's turn counts against no budget, and neither do the chat, the order and the essay. Only the orchestrator's turns for one task count, against that task's budget.
 - The cap is in dollars, at what a point has cost over the tasks measured. It is as rough as that figure.
 - Shares and the cap rely on the usage of each window in Claude Code's stream, which Claude Code marks as internal. If a later version drops it, no share binds and no run has a cap, and nothing says so.
