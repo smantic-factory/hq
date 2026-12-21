@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""check-comments [<dir>]: prints each comment over two lines, or naming a ticket, in the files git tracks.
+Exits 1 if there are any. Files .gitattributes marks linguist-vendored or linguist-generated are skipped."""
+
+import ast
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_LINES = 2
+HASH = (("#",), None)
+SLASH = (("//",), ("/*", "*/"))
+POWERSHELL = (("#",), ("<#", "#>"))
+SYNTAX = {
+    ".go": SLASH, ".js": SLASH, ".ts": SLASH, ".tsx": SLASH, ".jsx": SLASH, ".ps1": POWERSHELL,
+    ".py": HASH, ".sh": HASH, ".bash": HASH, ".yaml": HASH, ".yml": HASH, ".toml": HASH,
+    "Dockerfile": HASH, "Tiltfile": HASH, "Makefile": HASH,
+}
+TICKET = re.compile(r"(?<![\w&/])#\d+\b|\b(?i:issue|ticket|PR|pull request|bug)\s*#?\d+\b|/(?:issues|pull)/\d+"
+                    r"|\b(?!(?:AES|BIP|CVE|DNS|EIP|ERC|HTTP|ISO|PEP|RFC|SHA|TLS|UTF)-)[A-Z][A-Z0-9]+-\d+\b")
+DIRECTIVE = re.compile(r"^(?:#!|//go:|//nolint|//export |// \+build|#\s*(?:noqa|type:|pragma|yaml-language-server|syntax=))")
+GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.$", re.MULTILINE)
+
+
+def syntax(path):
+    """-> (line comment marks, (block start, block end) or None), or None for a file this does not read."""
+    if path.suffix in SYNTAX:
+        return SYNTAX[path.suffix]
+    if path.name in SYNTAX:
+        return SYNTAX[path.name]
+    if path.suffix == "":
+        try:
+            first = path.open(errors="replace").readline()
+        except OSError:
+            return None
+        if first.startswith("#!") and re.search(r"\b(?:ba|z)?sh\b|python", first):
+            return HASH
+    return None
+
+
+def comment_runs(lines, marks, block):
+    """Yields (first line number, lines) for each run of whole-line comments, a block comment counting its lines."""
+    start, run, inside = 0, [], False
+    for number, line in enumerate([*lines, ""], 1):
+        text = line.strip()
+        opens = block is not None and text.startswith(block[0])
+        if inside or opens:
+            start = start or number
+            run.append(text)
+            inside = not text.endswith(block[1]) or (opens and text == block[0])
+            continue
+        following = lines[number].strip() if number < len(lines) else ""
+        if text in marks and DIRECTIVE.match(following):
+            continue  # gofmt puts a bare // between a doc comment and its directive
+        if text.startswith(marks) and not DIRECTIVE.match(text):
+            start = start or number
+            run.append(text)
+            continue
+        if run:
+            yield start, run
+        start, run = 0, []
+
+
+def docstrings(source):
+    """Yields (line number, line count) of each docstring, for Python."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                yield first.lineno, first.end_lineno - first.lineno + 1
+
+
+def trailing(line, marks):
+    """The comment on a line: a mark at its start or after a space, outside quotes. None if it has none."""
+    for at in range(len(line)):
+        if line.startswith(marks, at) and (at == 0 or line[at - 1].isspace()):
+            before = line[:at]
+            if all(before.count(quote) % 2 == 0 for quote in "\"'`"):
+                return line[at:]
+    return None
+
+
+def problems(path, source):
+    found = syntax(path)
+    if found is None or GENERATED.search(source):
+        return
+    marks, block = found
+    lines = source.splitlines()
+    for start, run in comment_runs(lines, marks, block):
+        if len(run) > MAX_LINES:
+            yield start, f"comment is {len(run)} lines; at most {MAX_LINES}"
+    if path.suffix == ".py":
+        for start, count in docstrings(source):
+            if count > MAX_LINES:
+                yield start, f"docstring is {count} lines; at most {MAX_LINES}"
+    for number, line in enumerate(lines, 1):
+        comment = trailing(line, marks + (block[:1] if block else ()))
+        if comment is not None and TICKET.search(comment):
+            yield number, "comment names a ticket; say what the code does"
+
+def tracked(root):
+    """The files git tracks under root, less the vendored and generated ones."""
+    git = ["git", "-C", root]
+    names = subprocess.run([*git, "ls-files", "-z"], capture_output=True, check=True).stdout
+    attributes = subprocess.run([*git, "check-attr", "-z", "--stdin", "linguist-vendored", "linguist-generated"],
+                                input=names, capture_output=True, check=True).stdout.decode().split("\0")
+    skipped = {attributes[i] for i in range(0, len(attributes) - 2, 3) if attributes[i + 2] in ("set", "true")}
+    return sorted(name for name in names.decode().split("\0") if name and name not in skipped)
+
+
+def main(argv):
+    root = Path(argv[1] if len(argv) > 1 else ".")
+    found = 0
+    for name in tracked(root):
+        path = root / name
+        if not path.is_file():
+            continue
+        for number, problem in problems(path, path.read_text(errors="replace")):
+            print(f"{name}:{number}: {problem}")
+            found += 1
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

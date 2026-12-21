@@ -103,7 +103,9 @@ Run a version of `claude` that `hq` was measured on, as the `Dockerfile` does: i
 
 The `Dockerfile` builds an image with `hq`, `claude`, `git`, `gh`, Go and `golangci-lint`. Run it as `hq -listen 0.0.0.0 <store>` behind a proxy, and keep the user's home on a volume: the store, `~/.hq`, the repositories and `claude`'s sign-in all live there. Sign `claude` in once inside the container.
 
-A push to `main` runs `go vet` and `go test -race`, then pushes the image to `ghcr.io/smantic/hq`, tagged `main-<commit>-<time>`. A pull request runs the same checks and builds the image, and pushes nothing. The workflow is `.github/workflows/image.yml`.
+A push to `main` runs `go vet` and `go test -race`, then pushes the image to the home cluster's own registry over the tailnet (homelab's `docs/registry.md`), and for now to `ghcr.io/smantic/hq` too, tagged `main-<commit>-<time>`. A pull request runs the same checks and builds the image, and pushes nothing. The workflow is `.github/workflows/image.yml`.
+
+Each push to `main`, each pull request and a daily run also check the code and its dependencies for known vulnerabilities with `govulncheck`, in `.github/workflows/vulncheck.yml`. A new advisory fails that check on `main` and on every pull request until a dependency or Go is updated, so until then no work merges without you.
 
 In the home cluster, Flux watches that registry and rolls out each new image by itself. A deploy restarts `hq` and ends any worker that runs beside it.
 
@@ -179,9 +181,9 @@ When the orchestrator adds a task, it may name `claude-sonnet-5-5` for an easier
 
 ## Tasks
 
-On the Tasks page, add a task: what you want, in your words, and the git repository it is for. Pick it from the list, which holds the repositories given with `-repo` and those earlier tasks used, then under "On GitHub" the repositories you own on GitHub, or type the full path of another beside it; with neither, type the path. A typed path is a folder already cloned on the machine `hq` runs on, such as `/home/you/project`; `hq` does not expand `~`.
+On the Tasks page, add a task: what you want, in your words, and the git repository it is for. Pick it from the list, which holds the repositories given with `-repo` and those earlier tasks used, then under "On GitHub" the repositories its GitHub login owns or is a collaborator on, or type the full path of another beside it; with neither, type the path. A typed path is a folder already cloned on the machine `hq` runs on, such as `/home/you/project`; `hq` does not expand `~`.
 
-The GitHub list is what `gh api user/repos?affiliation=owner` returns with `hq`'s GitHub login. `gh` keeps it for five minutes, so a new repository can take that long to show. When `gh` cannot list them, for example with no login, the list holds only the folders. A repository picked from it, or typed as `owner/name`, is cloned with `gh repo clone` into `<store>/repos/<owner>/<name>` the first time, and used from there after. The list then shows that folder in its place. A repository you cloned elsewhere yourself still shows under "On GitHub", and picking it there makes a second clone. For a task on another machine, the repository is cloned there instead, with that machine's `gh`, into `<owner>/<name>` in its home directory, and every later task for it on that machine uses that one clone. Picking `hq`'s own clone for another machine picks the repository the same way. `hq` then:
+The GitHub list is what `gh api user/repos?affiliation=owner,collaborator` returns with `hq`'s GitHub login. With a machine account's login, such as `smantic-factory`, that is each repository whose owner added it as a collaborator. `gh` keeps it for five minutes, so a new repository can take that long to show. When `gh` cannot list them, for example with no login, the list holds only the folders. A repository picked from it, or typed as `owner/name`, is cloned with `gh repo clone` into `<store>/repos/<owner>/<name>` the first time, and used from there after. The list then shows that folder in its place. A repository you cloned elsewhere yourself still shows under "On GitHub", and picking it there makes a second clone. For a task on another machine, the repository is cloned there instead, with that machine's `gh`, into `<owner>/<name>` in its home directory, and every later task for it on that machine uses that one clone. Picking `hq`'s own clone for another machine picks the repository the same way. `hq` then:
 
 1. makes a new branch `hq/<task id>` in the repository, and clones the repository onto it at `<store>/work/<task id>`, the task's worktree. For a repository on GitHub it fetches `origin` first and starts the branch from `origin`'s copy of the branch your checkout is on, so the work holds what earlier tasks merged there;
 2. once the orchestrator has read the task and found it clear, or you have answered its `question` card, has the orchestrator write the task's checklist: two to six short conditions, taken from your words, that a reviewer can check by reading the change. The Tasks page shows it under the task. If that turn fails, the task has no checklist and is judged as before;
@@ -722,6 +724,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - A device keeps who Tailscale said it was for as long as its connection stays open. A device you remove from the tailnet keeps a page it has open until that connection closes.
 - `hq` on the tailnet uploads its Tailscale logs to Tailscale, as any Tailscale client does.
 - Sign-in with Tailscale is tested against Tailscale's own test coordination server only. No real tailnet, phone or Let's Encrypt certificate has been tried.
+- A checklist never holds an item on the state of the branch: whether it has merge conflicts, whether CI or checks pass, or whether it is ready to merge. The judge reads only the diff, and `hq` finds those out itself. The orchestrator's rules say so, and an item worded the ways `hq` knows is dropped from what it writes; one worded another way can still get through. A request such as "Fix merge conflicts" still reaches the worker in the task's text.
 - Each worktree holds a full copy of its repository's history, so each open task takes the disk of a clone.
 - `hq` merges with `git merge-tree --write-tree`, which needs git 2.38 or later on `hq`'s machine and on every machine with a runner.
 - A worker can point its worktree's git folder at any other repository `hq` can read. `hq` then fetches that repository's history as the work, which goes to review like any other. No code of the worker's runs in `hq` that way.
@@ -733,9 +736,11 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 ## Test
 
 ```sh
-go vet ./... && go test -race ./... && golangci-lint run ./...
+go vet ./... && go test -race ./... && golangci-lint run ./... && .github/scripts/check-comments
 ```
 
 The tests drive `hq.Run` and its HTTP interface the way a worker's hooks and a phone do. The ones for another machine start Temporal's development server, which the SDK downloads on first use.
 
 On GitHub, each pull request and each push to `main` runs `golangci-lint` with the version the image has. The workflow is `.github/workflows/lint.yml`.
+
+The same workflow runs `.github/scripts/check-comments`, which fails on a comment over two lines or one naming a ticket, and `deadcode -test ./...`, which fails on a function nothing reaches.

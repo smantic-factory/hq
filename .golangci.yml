@@ -10,6 +10,8 @@ linters:
     - dogsled
     - errcheck
     - errorlint
+    - exhaustive
+    - forbidigo
     - forcetypeassert
     - funlen
     - gochecknoinits
@@ -22,6 +24,7 @@ linters:
     - lll
     - misspell
     - nestif
+    - nilerr
     - noctx
     - noinlineerr
     - nolintlint
@@ -32,6 +35,7 @@ linters:
     - rowserrcheck
     - sqlclosecheck
     - staticcheck
+    - testpackage
     - unused
   settings:
     depguard:
@@ -56,6 +60,15 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: a test waits on an event, not the clock
+        - pattern: ^testing\.(T|B|F|TB)\.Logf?$
+          msg: a test does not narrate; write a comment
+        - pattern: ^(assert|require)\.(Assertions\.)?(EqualError|ErrorContains)f?$
+          msg: assert the error with errors.Is or errors.As, not its message
     funlen:
       lines: 100
       statements: 60
@@ -99,6 +112,9 @@ linters:
           - nestif
           - noctx
         path: _test\.go
+      - linters:
+          - forbidigo
+        path-except: _test\.go
       - linters:
           - errcheck
         text: Error return value of `[a-zA-Z.]+.Close` is not checked

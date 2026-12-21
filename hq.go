@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,7 +223,10 @@ const (
 		"Write the checklist hq gives it and a judge holds its finished change to: " +
 		"two to six short conditions, each one a reviewer can check by reading the change, " +
 		"and each one something the user's own words ask for. " +
-		"Add nothing they did not ask for, and leave out how the worker should go about it."
+		"Add nothing they did not ask for, and leave out how the worker should go about it. " +
+		"Never write a condition about merge conflicts, CI or check results, or readiness to merge, " +
+		"even when the user asks to fix conflicts: the judge reads only the diff, and hq finds those out itself. " +
+		"Write only conditions on what the change itself does."
 	criteriaSchema = `{"type":"object","properties":{"criteria":{"type":"array","items":{"type":"string"}}},` +
 		`"required":["criteria"]}`
 	// A longer list would be a plan, not a check. Items past this are dropped.
@@ -346,6 +350,16 @@ const (
 // models are the ones the orchestrator may name for a task. Anything else it writes is dropped, since the choice spends
 // the user's money.
 var models = []string{sonnet, opus}
+
+// branchState matches a checklist item on whether the branch merges, its checks pass or it is ready to merge, which a
+// judge of the diff cannot settle.
+var branchState = regexp.MustCompile(
+	`(?i)\b(has|have|with|leaves?|left) no (merge )?conflicts|\b(no|without|free of) merge conflicts|` +
+		`\bconflicts? with (the )?(current |latest )?(origin|main|base|upstream)|` +
+		`conflicts (are|were|have been) resolved|\bmerges? cleanly|\bmergeable|` +
+		`\bready (to|for)\b.{0,30}\b(merg|accept)|` +
+		`\b(CI|checks?|builds?) (all )?(pass|succeed|are green|is green)|\bpass(es)? (CI|(the |all )?checks)`,
+)
 
 // errNoRunner is the start of the error for a command that no runner took while its caller waited.
 var errNoRunner = errors.New("no runner")
@@ -1352,7 +1366,8 @@ func (j *job) list(ctx context.Context) bool {
 	}
 	criteria := []string{}
 	for _, item := range written.Criteria {
-		if item = flat(item); item != "" && len(criteria) < criteriaLimit {
+		// An item on the state of the branch, which no diff shows, is dropped. The user's words still reach the worker.
+		if item = flat(item); item != "" && !branchState.MatchString(item) && len(criteria) < criteriaLimit {
 			criteria = append(criteria, item)
 		}
 	}
@@ -1485,7 +1500,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 	// One that hq has held back for a limit was read before it was held: only hq gives such a task a start time.
 	_, missing := j.limited(ctx, gitTimeout, j.task.Machine, "", "", "test", "-e", filepath.Join(j.tree, ".git"))
 	if missing == nil || ctx.Err() != nil || j.task.Session != "" || j.task.Unblocks != "" || !j.task.Start.IsZero() {
-		return j.at, false, nil
+		return j.at, false, nil //nolint:nilerr // a work tree not made yet is an answer, not a failure
 	}
 	j.site.mu.Lock()
 	document, exchanges, _ := j.site.said()
@@ -1516,7 +1531,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 			return j.at, true, ctx.Err()
 		}
 	case err != nil:
-		return position{
+		return position{ //nolint:nilerr // the failure is reported to the user in the position
 			Phase: waiting, By: device, Turn: j.at.Turn, Kind: failure,
 			Report:  "The orchestrator could not read the task before its worker started: " + err.Error(),
 			Options: []string{retry}, Cause: toolFailed,
@@ -2889,9 +2904,8 @@ func (m *merge) forward(ctx context.Context) string {
 	if err == nil {
 		return ""
 	}
-	// A push origin refused, or a fast-forward refused before any push, runs again when the branch it went onto moved.
-	// Once the push has gone through, origin holds the work, and a second pass would land it twice.
-	// A branch that cannot be read is no sign that it moved: the refusal stands.
+	// A refused push or fast-forward runs again once its branch moved; after the push went through, a second pass would
+	// land the work twice. A branch that cannot be read is no sign that it moved, so the refusal stands.
 	now, unread := m.git(ctx, m.task.Dir, "rev-parse", "HEAD")
 	if m.pushing {
 		var listed string
