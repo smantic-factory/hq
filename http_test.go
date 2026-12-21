@@ -3898,3 +3898,172 @@ func TestTailnetDeviceKeepsItsNotificationsUntilItPairsWithACode(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "tailscale:")
 }
+
+// greetingGoal is a goal as the user writes it under its heading in goals.md, with the check that passes once it is met.
+const greetingGoal = "The greeting ends with an exclamation mark\n\nSo the user feels welcome.\nCheck: `grep -q ! greet.go`"
+
+// goals commits goals.md to dir with these goals, each under its heading. A last goal, met from the start, adds a line
+// to counted each time hq reads them.
+func goals(t *testing.T, dir, counted string, written ...string) {
+	t.Helper()
+	commit(t, dir, "goals.md", "# Goals\n\nWords before the first heading are no goal.\n\n## "+
+		strings.Join(append(written, "Each reading is counted\nCheck: `echo read >> "+counted+"`"), "\n\n## ")+"\n")
+}
+
+// readings waits until hq has read the goals that many times in all, as their last goal counts them.
+func readings(t *testing.T, counted string, want int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		read, err := os.ReadFile(counted)
+		return err == nil && strings.Count(string(read), "read\n") == want
+	}, patience, tick)
+}
+
+// goalWorker plays the start of the worker of a task hq added for a goal, as begin does for one the test added, and
+// returns the task's id with the run.
+func goalWorker(t *testing.T, turns <-chan turn) (string, turn) {
+	t.Helper()
+	resumed := next(t, turns)
+	resumed.print <- ""
+	created := next(t, turns)
+	require.Contains(t, created.flags, "--session-id\n"+whose(resumed)+"\n")
+	return whose(resumed), created
+}
+
+// finish has the worker report its work done, and the user accept it from the review card.
+func finish(t *testing.T, started site, cookie string, worker turn) {
+	t.Helper()
+	worker.print <- typed(doneResult)
+	review := waitForCard(t, started, cookie, "go test passes")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+}
+
+func TestEachGoalThatIsNotMetBecomesATask(t *testing.T) {
+	turns := agents(t)
+	repo, counted := repository(t), filepath.Join(t.TempDir(), "read")
+	commit(t, repo, "README.md", "Greets the user.\n")
+	goals(t, repo, counted, "The repository has a README\nCheck: `test -f README.md`", greetingGoal)
+
+	started := start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+
+	// The goals are read as hq starts. One whose check passes is met. One whose check fails is a task, in its words.
+	readings(t, counted, 1)
+	_, worker := goalWorker(t, turns)
+	assert.Equal(t, greetingGoal, worker.stdin)
+	tasks := page(started, pair(t, started), "/tasks").body
+	assert.Equal(t, 1, strings.Count(tasks, "<b>"+filepath.Base(repo)+"</b> <span>open</span>"))
+	assert.Empty(t, turns)
+}
+
+func TestGoalsCheckRunsWithoutTheGitHubToken(t *testing.T) {
+	turns := agents(t)
+	repo, counted, seen := repository(t), filepath.Join(t.TempDir(), "read"), filepath.Join(t.TempDir(), "tokens")
+	goals(t, repo, counted, "Checks see no token\nCheck: `echo \"$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN\" > "+seen+"`")
+	started := start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+	cookie := pair(t, started)
+	readings(t, counted, 1)
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		t.Setenv(name, "secret")
+	}
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+
+	finish(t, started, cookie, worker)
+
+	// Work that merges has the goals read again, now that hq's own environment holds the token.
+	readings(t, counted, 2)
+	tokens, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	assert.Equal(t, "\n", string(tokens))
+}
+
+func TestGoalIsWorkedOnUntilItsCheckPasses(t *testing.T) {
+	turns := agents(t)
+	repo, counted := repository(t), filepath.Join(t.TempDir(), "read")
+	goals(t, repo, counted, greetingGoal)
+	started := start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+	cookie := pair(t, started)
+	readings(t, counted, 1)
+	first, worker := goalWorker(t, turns)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+
+	finish(t, started, cookie, worker)
+
+	// The work merged and the check still fails, so the goal is a task again, in the same words.
+	readings(t, counted, 2)
+	second, worker := goalWorker(t, turns)
+	assert.NotEqual(t, first, second)
+	assert.Equal(t, greetingGoal, worker.stdin)
+	commit(t, worker.dir, "greet.go", greetingCode)
+
+	finish(t, started, cookie, worker)
+
+	// Now the check passes: the goal is met, and no task is added for it.
+	readings(t, counted, 3)
+	tasks := page(started, cookie, "/tasks").body
+	assert.Contains(t, tasks, "No open tasks.")
+	assert.Equal(t, 2, strings.Count(tasks, "<span>Accept</span>"))
+	assert.Empty(t, turns)
+}
+
+func TestGoalWithoutACheckIsMetOnceItsWorkMerges(t *testing.T) {
+	turns := agents(t)
+	repo, counted := repository(t), filepath.Join(t.TempDir(), "read")
+	const french = "The greeting is in French\n\nThe user speaks French."
+	goals(t, repo, counted, french)
+	started := start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+	cookie := pair(t, started)
+	readings(t, counted, 1)
+	_, worker := goalWorker(t, turns)
+	assert.Equal(t, french, worker.stdin)
+	commit(t, worker.dir, "greeting.txt", "Bonjour !\n")
+
+	finish(t, started, cookie, worker)
+
+	readings(t, counted, 2)
+	assert.Contains(t, page(started, cookie, "/tasks").body, "No open tasks.")
+	assert.Empty(t, turns)
+}
+
+func TestCanceledGoalIsLeftUntilItsWordsChange(t *testing.T) {
+	turns := agents(t)
+	store, home, repo, counted := t.TempDir(), t.TempDir(), repository(t), filepath.Join(t.TempDir(), "read")
+	goals(t, repo, counted, greetingGoal)
+	started := start(t, store, home, "-repo", repo)
+	cookie := pair(t, started)
+	readings(t, counted, 1)
+	id, worker := goalWorker(t, turns)
+
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, id).status)
+
+	stopped(t, worker)
+	require.Equal(t, 0, started.stop())
+	restarted := start(t, store, home, "-repo", repo)
+	readings(t, counted, 2)
+	assert.Contains(t, page(restarted, cookie, "/tasks").body, "No open tasks.")
+	require.Equal(t, 0, restarted.stop())
+	// Goals in other words are another goal.
+	changed := strings.Replace(greetingGoal, "welcome", "at home", 1)
+	goals(t, repo, counted, changed)
+	start(t, store, home, "-repo", repo)
+	readings(t, counted, 3)
+	_, worker = goalWorker(t, turns)
+	assert.Equal(t, changed, worker.stdin)
+}
+
+func TestGoalsOfARepositoryOnGitHubAreReadFromItsBranchThere(t *testing.T) {
+	turns := agents(t)
+	repo, bare := hub(t)
+	counted, elsewhere := filepath.Join(t.TempDir(), "read"), t.TempDir()
+	// The goals reach GitHub from another clone: the checkout hq is started with has none.
+	require.NoError(t, exec.Command("git", "clone", "-q", "-b", "main", bare, elsewhere).Run())
+	goals(t, elsewhere, counted, greetingGoal)
+	require.NoError(t, exec.Command("git", "-C", elsewhere, "push", "-q", "origin", "main").Run())
+
+	start(t, t.TempDir(), t.TempDir(), "-repo", repo)
+
+	readings(t, counted, 1)
+	_, worker := goalWorker(t, turns)
+	assert.Equal(t, greetingGoal, worker.stdin)
+}
