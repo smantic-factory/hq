@@ -1857,9 +1857,8 @@ func (s *server) budget(dir string) (allowance, error) {
 	return allowed, errors.Join(err, failed)
 }
 
-// add stores a task and starts its worker. The id comes from the form, so a resent form adds nothing.
-// A task with a start gets no worker before it, and a pending one, which an agent added or the user moved, none until
-// the user approves. moved names the task this one was moved from.
+// add stores a task and starts its worker; a resent form adds nothing. moved names the task this one was moved from.
+// A task with a start gets no worker before it, and a pending one, added by an agent or moved, none until approved.
 func (s *server) add(
 	ctx context.Context,
 	id, text, dir, machine, model, from, unblocks, moved string,
