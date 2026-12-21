@@ -63,7 +63,8 @@ type entry struct {
 	// Stops is what a proposal of the review says should stop recurring once its task is done.
 	// It is kept out of the task's text.
 	Stops string `yaml:"stops,omitempty"`
-	// Cause is why hq sent work back or left it to the user, in one word that the Log page filters by.
+	// Cause is why hq sent work back or left it to the user, in one word that the Log page filters by. On a task that
+	// fixes hq's process, it is why the work that task unblocks was sent back.
 	Cause   string `yaml:"cause,omitempty"`
 	Subject string `yaml:"-"`
 }

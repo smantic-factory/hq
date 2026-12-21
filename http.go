@@ -2188,7 +2188,9 @@ func (seen agenda) prompt(listed []string, message string) string {
 		if seen.waiting[id] {
 			state = "open, waiting on the user"
 		}
-		if task.Unblocks != "" {
+		if task.Unblocks != "" && task.Cause != "" {
+			state += ", to fix hq's process for #" + strconv.Itoa(slices.Index(listed, task.Unblocks)+1)
+		} else if task.Unblocks != "" {
 			state += ", to unblock #" + strconv.Itoa(slices.Index(listed, task.Unblocks)+1)
 		}
 		if seen.ahead[id] != "" {

@@ -212,6 +212,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 - Typed review answers that only ask to merge, such as "squash and merge", went to a worker, which cannot merge. A typed answer that asks only to merge is Accept, by the method it names when the repository allows it, and one that asks for a change and then a merge sends the worker only the change and merges once it passes the judge and the checks, with no card. Asked what "after rebasing into main" means, he chose: "Bring the branch up to date with main, then merge as Accept does". Asked how answers are read, he chose to extend the fixed phrase list of the close-task work, with no model call.
 - Asked which goal `hq` should work toward first on its own, he chose his words of 2026-12-13, "it should not give up after three tries". `goals.md` holds it.
+- On the task to fix `hq`'s process after three send-backs in a row, he chose "Wait for the process fix, then retry": the work waits for that task to merge. "Send it to me if it doesn't work still after a process fix task": work sent back again after it comes to him, with no second fix. A fix task that is itself sent back three times in a row comes to him: "Send it to me".
 
 ## Status
 
@@ -453,6 +454,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **The worker boundary and secrets.** Workers cannot read `hq`'s tokens or reach Temporal. An agent makes a secret, puts it in his Bitwarden project and wires it into a deployment, with his tap the only step.
 - **`hq`'s own goals.md** holds the ten goals above, and `hq` works toward them.
 - **goals.md** is built: `hq` reads it when it starts and after each merge in the repository, adds a task for each goal not met, and runs a goal's check where workers run, without the token. A goal with no check is met once its task merges, and the judge holds that task's work to the goal's words. Work that changes the file merges only on his Accept. Left: a goal worked until its check passes on ripper.
+- **No give-up after three send-backs** is built: work `hq` would send back a fourth time in a row waits, with no card, on one task the orchestrator writes to fix `hq`'s process, then goes back to its worker once that task merges. Sent back again after that, or with no task made, it is his card. The fix task is marked by the cause its work was sent back for, and is judged against his words for that work.
 - **Budgets** are built: the orchestrator gives each task a budget in points when it reads it, and when it adds one in the chat or to unblock work, from the points the closed tasks in its repository used. A worker run's cap is the lesser of what is left of the budget and of the share, the orchestrator's turns for a task count against its budget, and a goal's tasks share one. A task that has used its budget stops on a `failure` card that asks him for more, recommending as many points again. Left: a task held to its budget on ripper.
 
 ### Smaller pieces
@@ -470,7 +472,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 
 - A pull request is merged with a merge commit when the repository allows one, else squashed, else rebased.
 - On his Accept, a repository on GitHub with no checks on a pull request opened at the worker's report merges at once. The orchestrator needs a run that passed.
-- Failed checks go back to the worker three times in a row, as other findings do. Then he gets the card, whose Accept waits for the checks again, so red checks never merge.
+- Failed checks go back to the worker three times in a row, as other findings do. Then a task fixes `hq`'s process, and if they still fail after it he gets the card, whose Accept waits for the checks again, so red checks never merge.
 - A task the chat adds starts with no confirming tap.
 - The orchestrator works out a start time from the time on `hq`'s machine, and is not told the time zone of his phone.
 - A start time the orchestrator gives in a form `hq` cannot read adds no task, rather than one that starts at once.
@@ -485,7 +487,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - A program (an executable file) still comes to him, whatever its language, as do links and hidden files.
 - A judge's verdict with a part missing is no verdict and comes to him, rather than going back to the worker.
 - "We should rely on ci definition to make sure that the tests run sucessfullly, each project defines how its tests get run". `hq` no longer runs `go test` itself, for a Go module either. The orchestrator merges only work on GitHub whose pull request has at least one Actions run that passed and none that failed. Those runs are on the worker's commit, or on `hq`'s merge of the branch into it when the branch moved while the work was checked, and `gh pr merge --match-head-commit` names that commit. A repository not on GitHub, or one with no run that passed, is his card.
-- Work that is wrong and risky goes back to the worker. After three send-backs he sees it, and the judge's risk finding with it.
+- Work that is wrong and risky goes back to the worker. After three send-backs and a task to fix `hq`'s process he sees it, and the judge's risk finding with it.
 - The judge does not read his principles, or the answers a worker was given.
 - A notification's summary of what was asked is its first line, cut to 100 characters. No model writes it.
 - Workers commit with the machine's git identity.
@@ -559,6 +561,9 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - A goal whose task he canceled gets no more tasks until its words change.
 - Goals are read at each start of `hq` and after each merge in their repository, not on a timer or at a push to GitHub.
 - A goal's check runs for up to 30 minutes, the time the merge waits for checks, and one stopped then counts as failed.
+- After a task fixes `hq`'s process, the waiting work goes back to its worker with the finding it was held back from, rather than being checked again as it stands: a fix to the rules or the tooling helps only a worker that tries again.
+- The task to fix `hq`'s process is one with the task to unblock work: each piece of work gets one of the two at most, and work that already had a task to unblock it comes to him after three send-backs.
+- A task to fix `hq`'s process starts with no confirming tap, like a task to unblock a merge, and the orchestrator picks its repository from those tasks have used.
 - The orchestrator sets a task's budget with no card, as an agent that approves for him. "Only a paired device may set a budget" in `CLAUDE.md` is read as the repository's share, which only he sets. A task's budget is raised only by his answer on its card.
 - The card for a spent budget recommends as many points again as the task's budget.
 - A task's points are its dollars at what a point had cost when they were spent, not how far the weekly limit moved while it ran, which other work moves too.
