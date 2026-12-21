@@ -194,6 +194,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 2026-12-05:
 
 - "close the task, it works now", typed on cards, was taken as a new instruction. Each question, decision and review card offers Close task, which cancels the task at once. A typed answer that starts with a fixed phrase such as "close the task" or "cancel this task" does the same. Asked what happens to the work, he chose: "Do whatever cancelling a task does today".
+
 2026-12-12:
 
 - "Can we build some of our commandments into linters ci checks or hooks?" He approved checks for the commandments a machine can check, with every existing violation fixed. `.golangci.yml` adds testpackage, exhaustive, nilerr, and forbidigo on tests for `time.Sleep`, `t.Log` and asserts on error messages; CI adds `deadcode` and `.github/scripts/check-comments`.
