@@ -430,7 +430,7 @@ Open before the runner is built:
 
 His decisions of 2026-12-20, in this order. Each step is proven on ripper with a real worker in a real repository.
 
-- **The machine account.** Started: the Tasks page lists the repositories its login is a collaborator on. Left: `hq`'s token in the cluster becomes `smantic-factory`'s, from Bitwarden.
+- **The machine account.** Built: the Tasks page lists the repositories its login is a collaborator on, and `hq`'s token in the cluster is `smantic-factory`'s, from Bitwarden. `smantic-factory` can push to smantic/hq and smantic/homelab, the repositories `hq`'s tasks use. Left: a worker's change pushed and merged as `smantic-factory` on ripper.
 - **goals.md.** Each repository keeps a goals.md at its root: each goal in his words, and a check that passes once it is met, or criteria the judge holds work to where no command fits. `hq` reads it from the default branch at each round, works each goal in rounds until its check passes, and follows edits to the file. A change to the file that `hq` drafts lands only on his tap.
 - **Budgets with a recommendation** for each goal and task, under the repository's share. A spent budget stops the work and asks him for more, with a recommendation. The orchestrator's turns for a goal count against it.
 - **The rules rounds run under.** No give-up after three send-backs. His Accept stands when the judge finds resolved work still faithful to his ask. The judge reads his principles. Work is judged before it is pushed (Risk 4). Every check on a commit counts, not only Actions runs.
