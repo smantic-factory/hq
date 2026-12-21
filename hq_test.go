@@ -1683,13 +1683,13 @@ func TestWorkHqCouldNotMergeGetsOneTaskToUnblockIt(t *testing.T) {
 
 	// The fix stops on hq's tools too. It gets no task of its own, and the work it unblocks waits on.
 	next(t, turns).print <- ""
-	waitForCard(t, started, cookie, "Task: Make the judge answer")
+	waitForCard(t, started, cookie, "<summary>Task</summary><pre>Make the judge answer")
 	assert.Empty(t, turns)
 
 	// A Retry that stops the same way again adds no second task.
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Retry"}}).status)
 	next(t, turns).print <- ""
-	waitForCard(t, started, cookie, "Task: "+greetingTask)
+	waitForCard(t, started, cookie, "<summary>Task</summary><pre>"+greetingTask)
 	tasks, err := os.ReadDir(filepath.Join(started.store, "tasks"))
 	require.NoError(t, err)
 	assert.Len(t, tasks, 2)
@@ -1949,7 +1949,11 @@ func TestReviewCardLeadsWithASummaryOfTheChange(t *testing.T) {
 	assert.Contains(t, summary.stdin, "+Hello!\n")
 	summary.print <- typed(`{"summary":"The greeting now ends with an exclamation mark.\nIt waits for you because hq cannot test it."}`)
 
-	review := waitForCard(t, started, cookie, "In short: The greeting now ends with an exclamation mark. It waits for you because hq cannot test it.\n\nThe greeting ends with an exclamation mark.")
+	// The summary leads, then the task's text, folded, then the worker's report.
+	review := waitForCard(t, started, cookie, "<p>In short: The greeting now ends with an exclamation mark. It waits for you because hq cannot test it.</p>")
+	queue := page(started, cookie, "/").body
+	assert.Less(t, strings.Index(queue, "<p>In short: "), strings.Index(queue, "<details><summary>Task</summary><pre>"+greetingTask+"</pre></details>"))
+	assert.Less(t, strings.Index(queue, "</details>"), strings.Index(queue, "<pre>The greeting ends with an exclamation mark."))
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(repo, "greeting.txt"))
@@ -3530,7 +3534,7 @@ func TestWorkWaitingOnAFixToHqsProcessThatIsCanceledComesToTheUser(t *testing.T)
 	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, fix).status)
 
 	waitForCard(t, started, cookie, "Not merged: the checks on the pull request did not pass")
-	assert.Contains(t, page(started, cookie, "/").body, "Task: "+greetingTask)
+	assert.Contains(t, page(started, cookie, "/").body, "<summary>Task</summary><pre>"+greetingTask+"</pre>")
 	assert.Empty(t, turns)
 }
 
@@ -3546,7 +3550,7 @@ func TestFixToHqsProcessSentBackThreeTimesInARowGoesToTheUser(t *testing.T) {
 
 	next(t, turns).print <- typed(passed)
 
-	waitForCard(t, started, cookie, "Task: Tell workers how to read a failed check")
+	waitForCard(t, started, cookie, "<summary>Task</summary><pre>Tell workers how to read a failed check")
 	assert.Equal(t, 1, strings.Count(page(started, cookie, "/").body, "<article "))
 	assert.Empty(t, turns)
 }
@@ -3834,6 +3838,10 @@ func TestFinishedWorkIsPushedToTheTasksOwnBranchForReview(t *testing.T) {
 			// The pull request goes from the task's branch into the repository's, titled with the task's id, with what the
 			// user wrote as its text.
 			assert.Contains(t, queue, `<a class="review" href="`+pullRequest+`">Review on GitHub</a>`)
+			// The card says where the pull request stands before the task's text, and the Tasks page links it by number.
+			assert.Contains(t, queue, `<p class="about">Pull request: open</p>`)
+			assert.Less(t, strings.Index(queue, `<p class="about">Pull request: open</p>`), strings.Index(queue, "<details><summary>Task</summary><pre>"+greetingTask+"</pre></details>"))
+			assert.Contains(t, page(started, cookie, "/tasks").body, `<a href="`+pullRequest+`">pull request #1</a>`)
 			assert.Contains(t, calls(t, bare), "pr create --head hq/"+id+" --base main --title "+id+" --body-file -")
 			body, err := os.ReadFile(filepath.Join(bare, "gh.body"))
 			require.NoError(t, err)

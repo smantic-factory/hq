@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,7 +66,9 @@ type entry struct {
 	Stops string `yaml:"stops,omitempty"`
 	// Cause is why hq sent work back or left it to the user, in one word that the Log page filters by. On a task that
 	// fixes hq's process, it is why the work that task unblocks was sent back.
-	Cause   string `yaml:"cause,omitempty"`
+	Cause string `yaml:"cause,omitempty"`
+	// Pull is the address of the task's latest pull request on GitHub.
+	Pull    string `yaml:"pull,omitempty"`
 	Subject string `yaml:"-"`
 }
 
@@ -78,6 +81,9 @@ func (e entry) Where() string {
 	}
 	return name
 }
+
+// PullNumber is the number GitHub gave the task's pull request, the last part of its address.
+func (e entry) PullNumber() string { return path.Base(e.Pull) }
 
 // Waiting is how long the ask has been open.
 func (e entry) Waiting() string { return time.Since(e.Created).Truncate(time.Second).String() }

@@ -1419,19 +1419,25 @@ func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, 
 	if err != nil || j.hosted == "" {
 		return shown, "", err
 	}
-	if state, link, _ := strings.Cut(j.pull(ctx), " "); state == "OPEN" {
-		return shown, link, nil
+	state, link, _ := strings.Cut(j.pull(ctx), " ")
+	if state != "OPEN" {
+		branch, err := j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
+		if err != nil {
+			return shown, "", errors.New("the repository is not on a branch, so a pull request has nothing to go into")
+		}
+		// The body goes on stdin: what the user wrote can be longer than one argument may be.
+		link, err = j.gh(
+			ctx, gitTimeout, j.task.Subject,
+			"pr", "create", "--head", "hq/"+j.task.ID, "--base", branch, "--title", j.task.ID, "--body-file", "-",
+		)
+		link = link[strings.LastIndex(link, "\n")+1:]
+		if err != nil {
+			return shown, link, err
+		}
 	}
-	branch, err := j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
-	if err != nil {
-		return shown, "", errors.New("the repository is not on a branch, so a pull request has nothing to go into")
-	}
-	// The body goes on stdin: what the user wrote can be longer than one argument may be.
-	link, err := j.gh(
-		ctx, gitTimeout, j.task.Subject,
-		"pr", "create", "--head", "hq/"+j.task.ID, "--base", branch, "--title", j.task.ID, "--body-file", "-",
-	)
-	return shown, link[strings.LastIndex(link, "\n")+1:], err
+	// The Tasks page links the pull request.
+	j.site.amend(j.task.ID, func(stored *entry) { stored.Pull = link })
+	return shown, link, nil
 }
 
 // list writes the task's checklist from what the user wrote and says whether it did. A turn that fails or gives none
@@ -2080,7 +2086,7 @@ func (j *job) submit(ctx context.Context, run result, failed error) position {
 func (j *job) wait(ctx context.Context, asked entry) (position, error) {
 	// Each showing of the card is a card of its own, so a tap on one from before hq restarted is refused.
 	asked.ID = uuid.New().String()
-	card := j.card(asked)
+	card := j.card(ctx, asked)
 	// Finished work on GitHub is merged with its branch each time GitHub's webhook says that branch moved, so a conflict
 	// goes back to its worker at once.
 	base := ""
@@ -2168,9 +2174,9 @@ func (j *job) unblocked(asked entry, card *held, fix entry) (position, bool) {
 	}, true
 }
 
-// card is the card the result is put to the user on: its answers under a heading, and the pictures and videos of a
-// worker's question.
-func (j *job) card(asked entry) *held {
+// card is the card the result is put to the user on: its answers under a heading, the pictures and videos of a
+// worker's question, and for a review where its pull request stands.
+func (j *job) card(ctx context.Context, asked entry) *held {
 	options := make([]option, 0, len(j.at.Options))
 	for _, label := range j.at.Options {
 		options = append(options, option{Label: label})
@@ -2184,6 +2190,18 @@ func (j *job) card(asked entry) *held {
 	}
 	card := &held{
 		entry: asked, Link: j.at.Link, Choices: []choice{{Question: heading, Options: options}}, done: make(chan string, 1),
+	}
+	// A review card leads with what the work came to and where its pull request stands. The task's text is folded below.
+	if j.at.Kind == review {
+		if j.at.Link != "" {
+			state, _, _ := strings.Cut(j.pull(ctx), " ")
+			card.State = strings.ToLower(state)
+		}
+		card.Summary, card.Task = j.at.Summary, j.task.Subject
+		card.Body = strings.Join(slices.DeleteFunc(
+			[]string{j.at.Report, j.at.Shown, j.at.Link, j.at.Unpushed, j.at.Note},
+			func(part string) bool { return part == "" },
+		), "\n\n")
 	}
 	// A worktree on another machine is not on hq's disk to be read, and a file of any other kind is not shown.
 	for _, path := range j.at.Artifacts {

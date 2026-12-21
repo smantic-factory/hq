@@ -301,6 +301,7 @@ One line for each piece. A new piece is a new line at the end.
 - A typed answer on a review card that ends with fixed merge phrases, such as "squash and merge" or "then merge the pr after rebasing into main", is Accept by the method it names; with a change before them, the worker gets the change alone and its work merges with no card once the judge and the checks pass
 - hq's merge reads `.gitattributes` from the two commits it merges, given to git on stdin, since git 2.39 reads it only from the repository's checkout, which on the host predated the union driver for `PLAN.md` and `README.md` and so sent tasks back for conflicts git merge would not have
 - His Accept holds across a conflict send-back: when the worker's commits since touch only the files hq named as conflicting, the judge reads that resolution alone, from git's merge with the conflicts marked, and work that keeps both sides and adds nothing merges once its checks pass, with no new card. Any other file changed, or a judge that is not certain or calls it risky, brings the review card back
+- Every Queue card shows its task's number, the Tasks page links each task's pull request by number, and a review card leads with its "In short:" and its pull request's state, with the task's full text folded below
 
 ### Tests
 

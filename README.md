@@ -357,6 +357,8 @@ Then it says how many agents are working, and for each agent its task's number, 
 - A task's number is its place among all tasks by when it was added. It is the number on the task's own entry, and the one the orchestrator uses, so "do #3 first" means that task.
 - `hq` takes this from the hook each worker already sends it before every call. Nothing extra is asked of a model.
 - An agent that has not called a tool yet in this run shows as "Thinking".
+- Each card on the Queue shows its task's number, such as #3, before its repository.
+- On the Tasks page, a task whose work is on GitHub links its pull request by number, such as "pull request #12".
 
 ### Budgets
 
@@ -378,6 +380,8 @@ Under Budgets on the Workers page, give each repository that has had a task a sh
 ### Cards
 
 A `decision` or `review` card starts with "In short:", two sentences that say what you are asked to decide and what each answer leads to. A Claude turn with no tools writes them. It reads what you wrote, the card's text and its options. For a review it also reads the worker's diff, unless the diff is over 100 KB. If that turn fails, the card shows without a summary.
+
+A `review` card shows its "In short:" first, then where its pull request stands on GitHub, such as "Pull request: open". The task's full text is folded below them under "Task"; tap it to open. The worker's report and the changed files follow.
 
 Each card below has one line for each fact, so a new fact is a new line at the end of its card.
 

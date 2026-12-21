@@ -1075,8 +1075,9 @@ func TestAcceptingAWorkersReviewClosesTheTask(t *testing.T) {
 	begin(t, turns, id).print <- typed(doneResult)
 	review := waitForCard(t, started, cookie, "go test passes")
 	queue := page(started, cookie, "/").body
-	assert.Contains(t, queue, "<b>"+filepath.Base(repo)+"</b> <span>review</span>")
-	assert.Contains(t, queue, "Task: "+greeting+"\n\nThe greeting ends with an exclamation mark. go test passes.")
+	// The card names its task by number and folds the task's text above the worker's report.
+	assert.Contains(t, queue, `<header data-kind="review"><span>#1</span> <b>`+filepath.Base(repo)+"</b> <span>review</span>")
+	assert.Contains(t, queue, "<details><summary>Task</summary><pre>"+greeting+"</pre></details>\n  <pre>The greeting ends with an exclamation mark. go test passes.\n\n")
 	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>waiting on you</span>")
 
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
@@ -1699,7 +1700,7 @@ func TestWorkersPermissionPromptIsAnsweredFromTheQueue(t *testing.T) {
 			assert.Equal(t, map[string]string{"title": filepath.Base(repo) + " · permission", "body": "Bash: git push origin main", "url": "/?" + prompt + "#" + prompt},
 				device.open(t, device.received()[0].body))
 			queue := page(started, cookie, "/").body
-			assert.Contains(t, queue, "<b>"+filepath.Base(repo)+"</b> <span>permission</span>")
+			assert.Contains(t, queue, "<span>#1</span> <b>"+filepath.Base(repo)+"</b> <span>permission</span>")
 			assert.Contains(t, queue, "Task: "+greeting+"\n\nBash: git push origin main\nPublish the branch</pre>")
 			assert.Contains(t, page(started, cookie, "/tasks").body, "<span>waiting on you</span>")
 
@@ -2399,18 +2400,18 @@ func TestWorkersCardsQueueInTheOrchestratorsOrder(t *testing.T) {
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	begin(t, turns, assign(t, started, cookie, "First task", repo)).print <- typed(doneResult)
-	waitForCard(t, started, cookie, "Task: First task")
+	waitForCard(t, started, cookie, "<pre>First task</pre>")
 	begin(t, turns, assign(t, started, cookie, "Second task", repo)).print <- typed(doneResult)
-	waitForCard(t, started, cookie, "Task: Second task")
+	waitForCard(t, started, cookie, "<pre>Second task</pre>")
 	queue := page(started, cookie, "/").body
-	assert.Less(t, strings.Index(queue, "Task: First task"), strings.Index(queue, "Task: Second task"))
+	assert.Less(t, strings.Index(queue, "<pre>First task</pre>"), strings.Index(queue, "<pre>Second task</pre>"))
 
 	sent := say(started, cookie, uuid.New().String(), "Review the second task first")
 	next(t, turns).print <- typed(`{"reply":"The second task leads.","tasks":[],"order":[2,1],"principle":false}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 
 	queue = page(started, cookie, "/").body
-	assert.Less(t, strings.Index(queue, "Task: Second task"), strings.Index(queue, "Task: First task"))
+	assert.Less(t, strings.Index(queue, "<pre>Second task</pre>"), strings.Index(queue, "<pre>First task</pre>"))
 }
 
 func TestMessageThatStatesAPrincipleIsKeptWordForWord(t *testing.T) {

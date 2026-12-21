@@ -230,9 +230,12 @@ type option struct {
 type held struct {
 	entry
 	// Link is the task's open pull request on GitHub, on a review or a worker's question. Other cards have none.
-	Link    string
-	Choices []choice
-	tool    string
+	Link string
+	// A review card leads with Summary and State, the pull request's state on GitHub, then folds Task, the task's full
+	// text, above Body, the rest of what it says.
+	Summary, State, Task, Body string
+	Choices                    []choice
+	tool                       string
 	// input is the part of tool_input that is unchanged once the prompt is settled.
 	input any
 	// Artifacts are the pictures and videos a worker's question shows, each served on its own address.
@@ -1117,13 +1120,22 @@ func (s *server) queue(w http.ResponseWriter, r *http.Request) {
 			path.String(),
 		))
 	}
+	// Each card names its task by the number the Tasks page gives it.
+	s.mu.Lock()
+	tasks, err := answered(s.tasks)
+	s.mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	render(w, http.StatusOK, "queue", struct {
 		Cards  []*held
+		Number map[string]int
 		Key    string
 		Code   string
 		QR     template.HTML
 		SignIn string
-	}{cards, key, code, scan, ends})
+	}{cards, numbers(tasks), key, code, scan, ends})
 }
 
 // artifact serves one picture or video of an open card to a paired device.
@@ -1435,6 +1447,19 @@ func (s *server) chatPage(w http.ResponseWriter, r *http.Request) {
 	}{uuid.New().String(), last, exchanges[max(0, len(exchanges)-shown):]})
 }
 
+// numbers gives each task its place among all tasks by when it was added,
+// so a task's number stays the same for as long as the task is kept.
+func numbers(tasks []entry) map[string]int {
+	number := map[string]int{}
+	for at, task := range slices.SortedFunc(
+		slices.Values(tasks),
+		func(a, b entry) int { return a.Created.Compare(b.Created) },
+	) {
+		number[task.ID] = at + 1
+	}
+	return number
+}
+
 // taskPage shows the form for a new task, then the task list.
 func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.paired(r); !ok {
@@ -1464,15 +1489,7 @@ func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 		closed = len(tasks)
 	}
 	slices.SortFunc(tasks[closed:], func(a, b entry) int { return slices.Index(order, a.ID) - slices.Index(order, b.ID) })
-	// A task's number is its place among all tasks by when it was added,
-	// so it stays the same for as long as the task is kept.
-	number := map[string]int{}
-	for at, task := range slices.SortedFunc(
-		slices.Values(tasks),
-		func(a, b entry) int { return a.Created.Compare(b.Created) },
-	) {
-		number[task.ID] = at + 1
-	}
+	number := numbers(tasks)
 	for id, ahead := range queued {
 		if ahead != "" {
 			queued[id] = "waiting for #" + strconv.Itoa(number[ahead]) + " to close"
@@ -1555,14 +1572,9 @@ func (s *server) workerPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// A task's number is the one the Tasks page gives it.
-	number := map[string]int{}
+	number := numbers(tasks)
 	byID := map[string]entry{}
-	for at, task := range slices.SortedFunc(
-		slices.Values(tasks),
-		func(a, b entry) int { return a.Created.Compare(b.Created) },
-	) {
-		number[task.ID] = at + 1
+	for _, task := range tasks {
 		byID[task.ID] = task
 	}
 	type agent struct {
