@@ -210,6 +210,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 2026-12-21:
 
+- Typed review answers that only ask to merge, such as "squash and merge", went to a worker, which cannot merge. A typed answer that asks only to merge is Accept, by the method it names when the repository allows it, and one that asks for a change and then a merge sends the worker only the change and merges once it passes the judge and the checks, with no card. Asked what "after rebasing into main" means, he chose: "Bring the branch up to date with main, then merge as Accept does". Asked how answers are read, he chose to extend the fixed phrase list of the close-task work, with no model call.
 - Asked which goal `hq` should work toward first on its own, he chose his words of 2026-12-13, "it should not give up after three tries". `goals.md` holds it.
 
 ## Status
@@ -296,6 +297,7 @@ One line for each piece. A new piece is a new line at the end.
 - Close task on each question, decision and review card, and a typed answer that starts with a fixed phrase such as "close the task", cancel the task at once, with no worker turn and no checklist
 - A merge GitHub refuses for a conflict, after the orchestrator's or his Accept, merges `origin`'s branch into the work again with no card: a clash goes to the worker, and a clean merge is pushed, checked and merged. The webhook covers only work waiting on its card
 - CI checks the commandments a machine can: the new lints in `.golangci.yml`, `deadcode`, and comments of two lines at most with no ticket references
+- A typed answer on a review card that ends with fixed merge phrases, such as "squash and merge" or "then merge the pr after rebasing into main", is Accept by the method it names; with a change before them, the worker gets the change alone and its work merges with no card once the judge and the checks pass
 - hq's merge reads `.gitattributes` from the two commits it merges, given to git on stdin, since git 2.39 reads it only from the repository's checkout, which on the host predated the union driver for `PLAN.md` and `README.md` and so sent tasks back for conflicts git merge would not have
 - His Accept holds across a conflict send-back: when the worker's commits since touch only the files hq named as conflicting, the judge reads that resolution alone, from git's merge with the conflicts marked, and work that keeps both sides and adds nothing merges once its checks pass, with no new card. Any other file changed, or a judge that is not certain or calls it risky, brings the review card back
 

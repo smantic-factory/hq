@@ -4230,11 +4230,16 @@ func TestPullRequestIsMergedByAMethodTheRepositoryAllows(t *testing.T) {
 		methods string
 		// flag is the method hq merges with, and card what it says when it finds none.
 		flag, card string
+		// typed is the answer typed on the card, which may name a method, or nothing for Accept.
+		typed string
 	}{
-		{"MergeCommit", "true true true", "--merge", ""},
-		{"SquashOnly", "false true false", "--squash", ""},
-		{"RebaseOnly", "false false true", "--rebase", ""},
-		{"None", "false false false", "", "Not merged: hq could not read which merge methods the repository allows: false false false"},
+		{"MergeCommit", "true true true", "--merge", "", ""},
+		{"SquashOnly", "false true false", "--squash", "", ""},
+		{"RebaseOnly", "false false true", "--rebase", "", ""},
+		{"None", "false false false", "", "Not merged: hq could not read which merge methods the repository allows: false false false", ""},
+		{"SquashTyped", "true true true", "--squash", "", "Squash and merge"},
+		{"RebaseTyped", "true true true", "--rebase", "", "rebase and merge"},
+		{"SquashTypedNotAllowed", "true false true", "--merge", "", "Squash and merge"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			turns := agents(t)
@@ -4250,7 +4255,11 @@ func TestPullRequestIsMergedByAMethodTheRepositoryAllows(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.runs"), nil, 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.methods"), []byte(test.methods+"\n"), 0o600))
 
-			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+			answer := url.Values{"id": {review}, "q0": {"Accept"}}
+			if test.typed != "" {
+				answer = url.Values{"id": {review}, "q0other": {test.typed}}
+			}
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, answer).status)
 
 			if test.card != "" {
 				waitForCard(t, started, cookie, test.card)
@@ -4976,6 +4985,126 @@ func TestAnswerThatDoesNotAskToCloseTheTaskGoesToTheChecklistAndTheWorker(t *tes
 	again := next(t, turns)
 	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
 	assert.NotContains(t, page(started, cookie, "/tasks").body, "<span>cancel</span>")
+}
+
+func TestReviewAnswerThatAsksOnlyToMergeIsAccept(t *testing.T) {
+	for _, test := range []string{
+		"squash and merge",
+		"Squash and merge.",
+		"please merge it",
+		"Accept the fix then merge the pr for this task after rebasing into main",
+	} {
+		t.Run(test, func(t *testing.T) {
+			identity(t)
+			turns := agents(t)
+			repo := repository(t)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			worker.print <- typed(greetingDone)
+			review := waitForCard(t, started, cookie, "Not merged: no GitHub Actions workflow checks this work")
+			// The repository's branch moves on while the card waits. The merge brings the work up to date with it first.
+			commit(t, repo, "notes.txt", "Written while the card waited.\n")
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0other": {test}}).status)
+
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+			}, patience, tick)
+			for _, name := range []string{"greeting.txt", "notes.txt"} {
+				_, err := os.Stat(filepath.Join(repo, name))
+				require.NoError(t, err)
+			}
+			stored, err := os.ReadFile(filepath.Join(started.store, "tasks", id+".md"))
+			require.NoError(t, err)
+			assert.NotContains(t, string(stored), "Changes you asked for")
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
+func TestReviewAnswerThatAsksForAChangeThenAMergeMergesWithNoCard(t *testing.T) {
+	for _, test := range []struct {
+		// answer is typed on the review card, and change what of it goes to the worker.
+		name, answer, change string
+		// github is whether the repository is on GitHub with a workflow, and flag the method its pull request is merged by.
+		github bool
+		flag   string
+	}{
+		{"NoWorkflow", "End the greeting with a period and then merge", "End the greeting with a period", false, ""},
+		{"Qualified", "End the greeting with a period now. Accept and merge it into main", "End the greeting with a period now", false, ""},
+		{"GitHubSquash", "End the greeting with a period, then squash and merge the pull request", "End the greeting with a period", true, "--squash"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity(t)
+			turns := agents(t)
+			repo, bare := repository(t), ""
+			if test.github {
+				repo, bare = hub(t)
+			}
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			worker.print <- typed(greetingDone)
+			finding := "Not merged: no GitHub Actions workflow checks this work"
+			if test.github {
+				next(t, turns).print <- typed(`{}`)
+				finding = "Not merged. The judge gave no full verdict: "
+			}
+			review := waitForCard(t, started, cookie, finding)
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0other": {test.answer}}).status)
+
+			// Only the change goes to the worker.
+			resumed := next(t, turns)
+			assert.Contains(t, resumed.flags, "--resume\n"+id+"\n")
+			assert.Equal(t, test.change, strings.TrimSpace(resumed.stdin))
+			stored, err := os.ReadFile(filepath.Join(started.store, "tasks", id+".md"))
+			require.NoError(t, err)
+			assert.Contains(t, string(stored), "Changes you asked for:\n"+test.change+"\n")
+			commit(t, resumed.dir, "greeting.txt", "Hello.\n")
+			resumed.print <- typed(greetingDone)
+			next(t, turns).print <- typed(passed)
+
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+			}, patience, tick)
+			if test.github {
+				assert.Contains(t, calls(t, bare), "pr merge hq/"+id+" "+test.flag+" --match-head-commit ")
+			} else {
+				merged, err := os.ReadFile(filepath.Join(repo, "greeting.txt"))
+				require.NoError(t, err)
+				assert.Equal(t, "Hello.\n", string(merged))
+			}
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
+func TestReviewAnswerThatOnlyMentionsAMergeGoesToTheWorker(t *testing.T) {
+	turns := agents(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repository(t))
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	worker.print <- typed(greetingDone)
+	review := waitForCard(t, started, cookie, "Not merged: no GitHub Actions workflow checks this work")
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0other": {"End it with a period and do not merge"}}).status)
+
+	resumed := next(t, turns)
+	assert.Equal(t, "End it with a period and do not merge", strings.TrimSpace(resumed.stdin))
+	commit(t, resumed.dir, "greeting.txt", "Hello.\n")
+	resumed.print <- typed(greetingDone)
+	waitForCard(t, started, cookie, "Not merged: no GitHub Actions workflow checks this work")
+	assert.NotContains(t, page(started, cookie, "/tasks").body, "<span>Accept</span>")
 }
 
 // showQuestion has the orchestrator's read of the task ask what it means on a question card, and returns the card's id.
