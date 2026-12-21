@@ -214,6 +214,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 - Asked which goal `hq` should work toward first on its own, he chose his words of 2026-12-13, "it should not give up after three tries". `goals.md` holds it.
 - On the task to fix `hq`'s process after three send-backs in a row, he chose "Wait for the process fix, then retry": the work waits for that task to merge. "Send it to me if it doesn't work still after a process fix task": work sent back again after it comes to him, with no second fix. A fix task that is itself sent back three times in a row comes to him: "Send it to me".
 - "I don't understand any of the cards on the hq page". Each card says on its own which task it is, by number, what it asks, and what each answer does, with the task's text folded to one line under its heading.
+- "Keep the Queue from going stale": at each daily review, a proposal that has waited more than three days is checked against the branch and the tasks closed since it was made, and has its numbers refreshed if its problem still happens or is withdrawn if it is fixed; each open task is checked against the decisions under "Decided by Tyler" made since it was added. Asked how several contradicted tasks should be put to him, he chose "One card per contradicted task". Asked what happens to a task's waiting questions meanwhile, he chose "Hide them until I answer the close card". Asked about a proposal the review cannot settle, he chose "Keep it and mark it as not verified".
 
 ## Status
 
@@ -303,6 +304,7 @@ One line for each piece. A new piece is a new line at the end.
 - hq's merge reads `.gitattributes` from the two commits it merges, given to git on stdin, since git 2.39 reads it only from the repository's checkout, which on the host predated the union driver for `PLAN.md` and `README.md` and so sent tasks back for conflicts git merge would not have
 - His Accept holds across a conflict send-back: when the worker's commits since touch only the files hq named as conflicting, the judge reads that resolution alone, from git's merge with the conflicts marked, and work that keeps both sides and adds nothing merges once its checks pass, with no new card. Any other file changed, or a judge that is not certain or calls it risky, brings the review card back
 - Each card on the Queue page and in `hq-tui` headed by its task's number, with the task's text folded to one line, a heading for its kind that says what typed words do, and a line under each answer saying what it does; the Log shows and searches the number, and the Tasks page links each task's pull request
+- Each review checks every proposal that has waited more than three days against the commits on its branch and the tasks closed since, and refreshes its counts, withdraws it, or marks it as not verified; and checks each open task against the decisions in its repository's `PLAN.md` made since it was added, with one `close` card per task a decision goes against, which hides that task's other cards until he answers
 
 ### Tests
 
@@ -572,6 +574,11 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - A goal's tasks share one budget: the next one starts with the budget of the one before it and the points it used.
 - A number typed on the card for a spent budget adds that many points, and the rest of the answer is dropped.
 - A task the orchestrator gives no budget, or one of zero or less, has none, and only its repository's share caps it.
+- A task gets one `close` card ever. After his Keep it, no later review proposes to close it again.
+- A decision counts as made since a task was added when its date line is on or after the day the task was added, so one from that same day is checked too.
+- A proposal the review does not name in its answer is kept and marked as not verified, as one it says it cannot settle.
+- The checks of waiting proposals and open tasks run within the daily review, so on a day with no task closed they do not run.
+- A refreshed proposal keeps the time it was first made, so it is checked again at each review until he answers it.
 
 ## Risks
 

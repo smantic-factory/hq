@@ -406,6 +406,7 @@ var legends = map[string]string{
 	failure:  "Pick what hq does next, or type what the worker should do instead.",
 	approval: "Start this task? Words you type start it too, added to it as changes.",
 	proposal: "Add this task? Words you type add it too, with your words as changes.",
+	closing:  "Close this task, or keep it? Words you type keep it.",
 }
 
 // does says, under an answer's button, what it does on a card of a kind.
@@ -421,6 +422,17 @@ var does = map[[2]string]string{
 	{failure, closeTask}:    ended,
 	{proposal, addProposal}: "Adds it to your tasks.",
 	{proposal, dismiss}:     "Adds nothing. The next review is told you dismissed it.",
+	{closing, closeTask}:    ended,
+	{closing, keepTask}:     "Keeps the task. Its other cards come back.",
+}
+
+// choices heads a card's answers with what to do on its kind of card, and says under each answer what it does.
+func choices(kind string, labels []string) choice {
+	options := make([]option, 0, len(labels))
+	for _, label := range labels {
+		options = append(options, option{Label: label, Does: does[[2]string{kind, label}]})
+	}
+	return choice{Question: legends[kind], Options: options}
 }
 
 // errNoRunner is the start of the error for a command that no runner took while its caller waited.
@@ -2213,13 +2225,8 @@ func (j *job) card(asked entry) *held {
 	if j.at.Kind == decision || j.at.Kind == review {
 		labels = append(labels, closeTask)
 	}
-	options := make([]option, 0, len(labels))
-	for _, label := range labels {
-		options = append(options, option{Label: label, Does: does[[2]string{j.at.Kind, label}]})
-	}
 	card := &held{
-		entry: asked, Link: j.at.Link, Choices: []choice{{Question: legends[j.at.Kind], Options: options}},
-		done: make(chan string, 1),
+		entry: asked, Link: j.at.Link, Choices: []choice{choices(j.at.Kind, labels)}, done: make(chan string, 1),
 	}
 	// A worktree on another machine is not on hq's disk to be read, and a file of any other kind is not shown.
 	for _, path := range j.at.Artifacts {

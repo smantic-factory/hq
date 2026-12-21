@@ -3622,6 +3622,130 @@ func TestReviewThatFailsIsLoggedAndItsTasksAreReviewedNextTime(t *testing.T) {
 	assert.Empty(t, turns)
 }
 
+// waited stores a proposal an earlier review made the given days ago, which still waits on the user.
+func waited(t *testing.T, store, dir, text, stops string, days int) string {
+	t.Helper()
+	id := uuid.New().String()
+	require.NoError(t, os.MkdirAll(filepath.Join(store, "asks"), 0o700))
+	made := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
+	stored := "---\nid: " + id + "\nkind: proposal\nsession: evaluation-earlier\ndir: " + dir + "\ncreated: " + made +
+		"\nby: orchestrator\nstops: " + stops + "\n---\n\n" + text + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(store, "asks", id+".md"), []byte(stored), 0o600))
+	return id
+}
+
+func TestReviewChecksEachProposalThatHasWaitedMoreThanThreeDays(t *testing.T) {
+	turns := agents(t)
+	repo := repository(t)
+	store := t.TempDir()
+	lint := waited(t, store, repo, "Add a lint step", "Work sent back for lint, 3 of 10 tasks", 5)
+	script := waited(t, store, repo, "Drop the old script", "Tasks that ran the old script, 2 of 10", 5)
+	flaky := waited(t, store, repo, "Fix the flaky test", "Work sent back for a flaky test, 2 of 10", 4)
+	unnamed := waited(t, store, repo, "Pin the linter", "Lint versions differ, 2 of 10", 4)
+	recent := waited(t, store, repo, "Cache the modules", "Slow builds, 2 of 10", 1)
+	commit(t, repo, "script.sh", "")
+	started, cookie, review := evaluating(t, turns, store, t.TempDir(), repo)
+
+	// Each proposal that has waited more than three days is shown with the tasks closed and the commits made since.
+	made, today := time.Now().UTC().AddDate(0, 0, -5).Format(time.DateOnly), time.Now().UTC().Format(time.DateOnly)
+	assert.Contains(t, review.stdin, "\nProposals that have waited on the user more than three days:\n")
+	assert.Contains(t, review.stdin, "- id "+lint+", in "+repo+", made "+made+": Add a lint step\n"+
+		"  It was to stop: Work sent back for lint, 3 of 10 tasks\n  Tasks closed in its directory since:\n"+
+		"  - closed cancel by device on "+today+": "+greeting+"\n"+
+		"  Commits on its branch since, newest first:\n  - script.sh\n  - start\n")
+	for _, id := range []string{script, flaky, unnamed} {
+		assert.Contains(t, review.stdin, "- id "+id+", in "+repo)
+	}
+	assert.NotContains(t, review.stdin, "- id "+recent)
+	review.print <- typed(`{"report":"Lint still fails.","proposals":[],"contradicted":[],"stale":[` +
+		`{"id":"` + lint + `","verdict":"happens","stops":"Work sent back for lint, 5 of 12 tasks","why":"Still sent back."},` +
+		`{"id":"` + script + `","verdict":"fixed","stops":"","why":"The commit script.sh replaced it."},` +
+		`{"id":"` + flaky + `","verdict":"unknown","stops":"","why":"No task since ran the test."}]}`)
+	require.Eventually(t, func() bool { return strings.Contains(page(started, cookie, "/log").body, "Lint still fails.") }, patience, tick)
+
+	// A problem that still happens gets the new counts, a fixed one is withdrawn, and one the review cannot settle stays.
+	queue := page(started, cookie, "/").body
+	assert.NotEmpty(t, card(queue, "Work sent back for lint, 5 of 12 tasks"))
+	assert.NotContains(t, queue, "3 of 10 tasks")
+	assert.Empty(t, card(queue, "Drop the old script"))
+	assert.NotEmpty(t, card(queue, "Cache the modules"))
+	for _, why := range []string{"No task since ran the test.", "The review did not say."} {
+		assert.Contains(t, queue, `<p class="about">Not verified: the last review could not tell whether this still happens. `+why+`</p>`)
+	}
+	log := page(started, cookie, "/log").body
+	assert.Contains(t, log, `<p class="answer">Withdrawn: The commit script.sh replaced it.</p>`)
+	assert.Contains(t, log, "Withdrawn, in "+repo+": Drop the old script\nThe commit script.sh replaced it.")
+	assert.Contains(t, log, "Still happens, in "+repo+": Add a lint step\nNow: Work sent back for lint, 5 of 12 tasks")
+	assert.Empty(t, turns)
+}
+
+func TestReviewProposesToCloseAnOpenTaskALaterDecisionGoesAgainst(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		answer string
+		closed bool
+	}{
+		{"Close", "Close task", true},
+		{"Keep", "Keep it", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo := repository(t)
+			today := time.Now().UTC().Format(time.DateOnly)
+			commit(t, repo, "PLAN.md", "# Plan\n\n## Decided by Tyler\n\n2020-01-02:\n\n- Keep secrets out of logs.\n\n"+
+				today+":\n\n- \"Secrets go through Bitwarden.\"\n  Nothing is encrypted into git.\n\n## Next\n\n- Not a decision.\n")
+			store := t.TempDir()
+			started := start(t, store, t.TempDir(), "-evaluate", "0")
+			cookie := pair(t, started)
+			done := assign(t, started, cookie, greeting, repo)
+			begin(t, turns, done).print <- ""
+			next(t, turns).print <- typed(`{"text":"","dir":""}`)
+			waitForCard(t, started, cookie, "exit status 22")
+			require.Equal(t, http.StatusSeeOther, cancel(started, cookie, done).status)
+			secrets := assign(t, started, cookie, "Encrypt the secrets into git with SOPS", repo)
+			begin(t, turns, secrets).print <- typed(`{"status":"needs_decision","report":"Which key should SOPS use?","options":["age","gpg"]}`)
+			waitForCard(t, started, cookie, "Which key should SOPS use?")
+
+			require.Equal(t, http.StatusSeeOther, await(t, reviewNow(started, cookie)).status)
+			review := next(t, turns)
+			// Each open task is shown with the decisions made on or after the day it was added, and no others.
+			assert.Contains(t, review.stdin, "\nOpen tasks, each with the decisions made since it was added:\n- task "+secrets+
+				", in "+filepath.Base(repo)+", added "+today+": Encrypt the secrets into git with SOPS\n  1. "+today+
+				": \"Secrets go through Bitwarden.\" Nothing is encrypted into git.\n")
+			assert.NotContains(t, review.stdin, "Keep secrets out of logs.")
+			assert.NotContains(t, review.stdin, "Not a decision.")
+			// A decision the task was not shown, a closed task and a task named twice get no card of their own.
+			review.print <- typed(`{"report":"One task goes against a decision.","proposals":[],"stale":[],"contradicted":[` +
+				`{"task":"` + secrets + `","decision":2,"why":"No such decision."},` +
+				`{"task":"` + done + `","decision":1,"why":"It is closed."},` +
+				`{"task":"` + secrets + `","decision":1,"why":"Secrets now go through Bitwarden, not git."},` +
+				`{"task":"` + secrets + `","decision":1,"why":"Again."}]}`)
+
+			// The card names the task by its number and shows its text once, folded under the number.
+			closing := waitForCard(t, started, cookie, "Secrets now go through Bitwarden, not git.",
+				`<header data-kind="close"><span>#2</span> <b>`,
+				`<details class="task"><summary>Task: Encrypt the secrets into git with SOPS</summary></details>`)
+			queue := page(started, cookie, "/").body
+			assert.Equal(t, 1, strings.Count(queue, `<header data-kind="close">`))
+			assert.Equal(t, 1, strings.Count(queue, "Encrypt the secrets into git with SOPS"))
+			assert.Contains(t, queue, "<legend>Close this task, or keep it? Words you type keep it.</legend>")
+			assert.Contains(t, queue, `<button name="q0" value="Close task">Close task<small>Ends the task. Its other cards go with it.</small></button>`)
+			assert.Contains(t, queue, `<button name="q0" value="Keep it">Keep it<small>Keeps the task. Its other cards come back.</small></button>`)
+			// The task's own question is hidden until the user answers the card that proposes to close it.
+			assert.Empty(t, card(queue, "Which key should SOPS use?"))
+			assert.Contains(t, page(started, cookie, "/log").body, "Proposed to close, in "+repo+": Encrypt the secrets into git with SOPS")
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {closing}, "q0": {test.answer}}).status)
+			require.Eventually(t, func() bool {
+				stored, err := os.ReadFile(filepath.Join(store, "tasks", secrets+".md"))
+				return err == nil && strings.Contains(string(stored), "answer: cancel") == test.closed &&
+					(card(page(started, cookie, "/").body, "Which key should SOPS use?") == "") == test.closed
+			}, patience, tick)
+			assert.Empty(t, turns)
+		})
+	}
+}
+
 const outsideAsk = `{"id":"1","question":"Move the media stack to lime?\nIt has the larger disk.","options":["Move it","<i>Leave</i> it"]}`
 
 // ask sends an outside agent's question and returns where its reply will arrive.
