@@ -452,6 +452,9 @@ type position struct {
 	Rejected, Reason string
 	// Since is the worker's commit that verdict was on, so the next judge can be shown what changed after it.
 	Since string
+	// Merge is the user's word on a review card to merge, with a change or without: Accept, or gh's flag for the method
+	// they named. A change's work then merges with no card once it passes; work left to them on a card drops it.
+	Merge string
 }
 
 // Options carries the process streams, so a caller can drive Run without a terminal.
@@ -1649,8 +1652,9 @@ func (j *job) inquire(ctx context.Context, open []choice) error {
 			select {
 			case answer, answered := <-card.done:
 				// A card that was withdrawn unanswered went with its task.
+				does, _, _ := asks(answer)
 				switch {
-				case answered && closing(answer):
+				case answered && does == closeTask:
 					_ = j.site.settle(j.task.ID, canceled, device)
 				case answered:
 					j.site.amend(j.task.ID, func(stored *entry) {
@@ -1900,7 +1904,7 @@ func (j *job) submit(ctx context.Context, run result, failed error) position {
 	next := position{
 		Phase: settling, By: orchestrator, Turn: j.at.Turn, Streak: j.at.Streak,
 		Kind: review, Report: run.Report, Options: []string{accept},
-		Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+		Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since, Merge: j.at.Merge,
 	}
 	var exit *exec.ExitError
 	switch {
@@ -1983,7 +1987,7 @@ func (j *job) wait(ctx context.Context, asked entry) (position, error) {
 			if fix.Answer == accept {
 				j.site.release(func(h *held) bool { return h == card })
 				if j.at.Kind == failure {
-					return position{Turn: j.at.Turn}, nil
+					return position{Turn: j.at.Turn, Merge: j.at.Merge}, nil
 				}
 				j.at.Phase, j.at.By, j.at.Reply, j.at.Streak, j.at.Waits = settling, orchestrator, "", 0, ""
 				return j.at, nil
@@ -2096,9 +2100,18 @@ func (j *job) follow(ctx context.Context, asked entry, answer string) position {
 	// Only the time the card was up counts: a restart shows it anew, and the time before is lost.
 	j.site.amend(j.task.ID, func(stored *entry) { stored.Waited += time.Since(asked.Created) })
 	// Closed from the card, the task is canceled as from the Tasks page, with no worker turn and no checklist.
-	if closing(answer) || j.at.Kind == approval && answer == cancel {
+	does, method, change := asks(answer)
+	if does == closeTask || j.at.Kind == approval && answer == cancel {
 		_ = j.site.settle(j.task.ID, canceled, device)
 		return position{Done: true}
+	}
+	// Words that ask to merge on a review are Accept, by the method they name. Words that ask for a change first send the
+	// worker that change alone, and its work merges once it passes the judge and the checks, with no card.
+	if j.at.Kind == review {
+		j.at.Merge = ""
+		if does == accept {
+			j.at.Merge, answer = cmp.Or(method, accept), cmp.Or(change, accept)
+		}
 	}
 	// Retry on a review has the orchestrator check the same work again, with no turn of the worker's.
 	if j.at.Kind == review && answer == retry {
@@ -2149,19 +2162,104 @@ func (j *job) follow(ctx context.Context, asked entry, answer string) position {
 	return j.at
 }
 
-// closing reports whether a card's answer plainly asks for its task to be closed: Close task, or typed words that start
-// with one of a fixed list of phrases.
-func closing(answer string) bool {
-	words := strings.TrimPrefix(strings.ToLower(flat(answer)), "please ")
-	for _, phrase := range []string{
+// phrase is fixed words a typed answer is read by: Close task or Accept, and gh's flag for the merge method they name.
+// Words that ask for neither, such as "rebase", bring the work up to date with its branch, as every merge does.
+type phrase struct{ words, does, method string }
+
+// squash is gh's flag for a squash merge.
+const squash = "--squash"
+
+// phrases are the fixed words typed answers are read by, longest first, so "squash and merge" is read before "merge".
+var phrases = func() []phrase {
+	list := make([]phrase, 0, 128)
+	for _, words := range []string{
 		"close task", "close the task", "close this task", "cancel task", "cancel the task", "cancel this task",
 	} {
-		rest, found := strings.CutPrefix(words, phrase)
-		if found && strings.TrimLeftFunc(rest, unicode.IsLetter) == rest {
-			return true
+		list = append(list, phrase{words, closeTask, ""})
+	}
+	for _, verb := range []phrase{
+		{"merge", accept, ""}, {"accept", accept, ""}, {"accept and merge", accept, ""}, {"approve", accept, ""},
+		{"squash and merge", accept, squash}, {"squash merge", accept, squash},
+		{"rebase and merge", accept, "--rebase"}, {"rebase", "", ""},
+	} {
+		for _, object := range []string{
+			"", " it", " this", " the pr", " this pr", " the pull request", " this pull request", " the work", " the fix",
+			" the change", " the changes",
+		} {
+			list = append(list, phrase{verb.words + object, verb.does, verb.method})
 		}
 	}
-	return false
+	slices.SortStableFunc(list, func(a, b phrase) int { return len(b.words) - len(a.words) })
+	return list
+}()
+
+// asks reads a card's answer by the phrases: Close task for words that start with one that closes, and Accept, with the
+// method named and any change asked before, for words that end with ones that merge, joined by words such as "then".
+func asks(answer string) (string, string, string) {
+	said, method := strings.TrimRight(flat(answer), " .!"), ""
+	if folded(said, "please ", true) {
+		said = said[len("please "):]
+	}
+	for _, closes := range phrases {
+		rest, found := strings.CutPrefix(strings.ToLower(said), closes.words)
+		if closes.does == closeTask && found && strings.TrimLeftFunc(rest, unicode.IsLetter) == rest {
+			return closeTask, "", ""
+		}
+	}
+	merging := false
+	for said != "" {
+		// Words that only say where or when, as in "merge the pr for this task after rebasing into main", come off first.
+		whole := said
+		for cut := true; cut; {
+			cut = false
+			for _, words := range []string{
+				" for this task", " into main", " onto main", " on main", " to main", " after rebasing", " after a rebase",
+				" please", " now",
+			} {
+				if folded(said, words, false) {
+					said, cut = said[:len(said)-len(words)], true
+				}
+			}
+		}
+		at := slices.IndexFunc(phrases, func(merges phrase) bool {
+			return merges.does != closeTask && folded(said, merges.words, false)
+		})
+		if at < 0 {
+			said = whole
+			break
+		}
+		// A phrase counts only as the whole answer or after a joining word: "do not merge" asks for no merge.
+		before := said[:len(said)-len(phrases[at].words)]
+		joins := []string{
+			", and then ", " and then ", ", then ", "; then ", ". then ", " then ", ", and ", " and ", "; ", ". ", ", ",
+		}
+		join := slices.IndexFunc(joins, func(join string) bool { return folded(before, join, false) })
+		if before != "" && join < 0 {
+			said = whole
+			break
+		}
+		merging = merging || phrases[at].does == accept
+		method = cmp.Or(method, phrases[at].method)
+		said = ""
+		if before != "" {
+			said = before[:len(before)-len(joins[join])]
+		}
+	}
+	if !merging {
+		return "", "", ""
+	}
+	return accept, method, said
+}
+
+// folded reports whether text starts, or else ends, with words, in any case.
+func folded(text, words string, start bool) bool {
+	if len(text) < len(words) {
+		return false
+	}
+	if start {
+		return strings.EqualFold(text[:len(words)], words)
+	}
+	return strings.EqualFold(text[len(text)-len(words):], words)
 }
 
 // settle has the orchestrator settle the worker's result if it can, or carries out the user's answer to it. It returns
@@ -2198,6 +2296,7 @@ func (j *job) settle(ctx context.Context, asked entry) (position, error) {
 	}
 	return position{
 		Turn: j.at.Turn, Streak: j.at.Streak, Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+		Merge: j.at.Merge,
 	}, nil
 }
 
@@ -2205,8 +2304,9 @@ func (j *job) settle(ctx context.Context, asked entry) (position, error) {
 // card is shown from, with a summary in plain words for a decision or a review when one can be written.
 func (j *job) leave(ctx context.Context, link string) (position, error) {
 	// What stopped the orchestrator, such as a tool of hq's that failed, may be put right outside the work.
+	// Work left to the user on a review merges only on their next answer.
 	if j.at.Kind == review {
-		j.at.Options = []string{accept}
+		j.at.Options, j.at.Merge = []string{accept}, ""
 		if j.at.By == orchestrator {
 			j.at.Options = append(j.at.Options, retry)
 		}
@@ -2399,9 +2499,13 @@ func (j *job) land(ctx context.Context, asked entry) (position, error) {
 		return j.leave(ctx, merging.link)
 	}
 	j.site.amend(j.task.ID, func(stored *entry) { stored.Sent++ })
+	// The user's own Accept, tapped or typed, was for the work as it stood. What the worker puts right is settled anew.
+	if j.at.By == device {
+		j.at.Merge = ""
+	}
 	return position{
 		Turn: sentBack + j.at.Note + debugging[j.at.Cause], Streak: j.at.Streak + 1,
-		Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+		Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since, Merge: j.at.Merge,
 	}, nil
 }
 
@@ -2444,7 +2548,10 @@ func (m *merge) pass(ctx context.Context, number int) string {
 		return note
 	}
 	if m.at.By == orchestrator {
-		note = m.rules(ctx)
+		// The rules hold back work that may merge only with the user, and their word to merge is on the card.
+		if m.at.Merge == "" {
+			note = m.rules(ctx)
+		}
 		if note == "" {
 			note = m.files(ctx)
 		}
@@ -2512,15 +2619,18 @@ func (m *merge) pass(ctx context.Context, number int) string {
 	return ""
 }
 
-// method is gh's flag for the first merge method the repository on GitHub allows. It returns why there is none.
+// method is gh's flag for the merge method the user named, if the repository on GitHub allows it, or else the first
+// one it allows. It returns why there is none.
 func (m *merge) method(ctx context.Context) (string, string) {
 	allowed, err := m.limited(
 		ctx, gitTimeout, m.task.Machine, m.task.Dir, "", "gh", "repo", "view", m.hosted,
 		"--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed",
 		"--jq", `[.mergeCommitAllowed, .squashMergeAllowed, .rebaseMergeAllowed] | map(tostring) | join(" ")`,
 	)
-	for index, flag := range []string{"--merge", "--squash", "--rebase"} {
-		if err == nil && slices.Index(strings.Fields(allowed), "true") == index {
+	flags, said := []string{"--merge", squash, "--rebase"}, strings.Fields(allowed)
+	for _, flag := range append([]string{m.at.Merge}, flags...) {
+		index := slices.Index(flags, flag)
+		if err == nil && index >= 0 && index < len(said) && said[index] == "true" {
 			return flag, ""
 		}
 	}

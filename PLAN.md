@@ -208,6 +208,10 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 - Asked whether work should come to him after three send-backs, he chose "Keep going, as you said Dec 13". His words on 2026-12-13: "I want the worker to continue working on difficult goals, so it should not give up after three tries". Send-backs never end a task; after the third in a row, `hq` opens a task to fix its own process instead of a card.
 - `hq` works under `smantic-factory`, which is added to a repository as a collaborator when a task needs it: "I guess we can add it on a case by case basis" (2026-12-12).
 
+2026-12-21:
+
+- Typed review answers that only ask to merge, such as "squash and merge", went to a worker, which cannot merge. A typed answer that asks only to merge is Accept, by the method it names when the repository allows it, and one that asks for a change and then a merge sends the worker only the change and merges once it passes the judge and the checks, with no card. Asked what "after rebasing into main" means, he chose: "Bring the branch up to date with main, then merge as Accept does". Asked how answers are read, he chose to extend the fixed phrase list of the close-task work, with no model call.
+
 ## Status
 
 A row of this table changes only when its phase's state changes, such as from Started to Built. What a task adds inside a phase is a new line in that phase's section under Next phases. What a task adds outside the phases is a new line at the end of "Built beyond the first plan" below.
@@ -292,6 +296,7 @@ One line for each piece. A new piece is a new line at the end.
 - Close task on each question, decision and review card, and a typed answer that starts with a fixed phrase such as "close the task", cancel the task at once, with no worker turn and no checklist
 - A merge GitHub refuses for a conflict, after the orchestrator's or his Accept, merges `origin`'s branch into the work again with no card: a clash goes to the worker, and a clean merge is pushed, checked and merged. The webhook covers only work waiting on its card
 - CI checks the commandments a machine can: the new lints in `.golangci.yml`, `deadcode`, and comments of two lines at most with no ticket references
+- A typed answer on a review card that ends with fixed merge phrases, such as "squash and merge" or "then merge the pr after rebasing into main", is Accept by the method it names; with a change before them, the worker gets the change alone and its work merges with no card once the judge and the checks pass
 
 ### Tests
 
