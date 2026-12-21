@@ -21,8 +21,10 @@ type entry struct {
 	Kind    string `yaml:"kind"`
 	Session string `yaml:"session"`
 	Dir     string `yaml:"dir"`
-	// Repo is the repository's name on GitHub, owner/name, when its origin is there.
+	// Repo is the repository's name on GitHub, owner/name, when its origin is there, and Pull the number of the task's
+	// pull request there, once it has one.
 	Repo string `yaml:"repo,omitempty"`
+	Pull int    `yaml:"pull,omitempty"`
 	// Machine names the machine a task's repository is on, when it is not hq's own.
 	Machine string `yaml:"machine,omitempty"`
 	// Unblocks names the task whose work hq's own tools stopped, for a task the orchestrator made to put that right.

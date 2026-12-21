@@ -47,7 +47,8 @@ func TestAnsweredAskIsStoredAsMarkdown(t *testing.T) {
 	assert.Equal(t, "allow", fields["answer"])
 	assert.NotEmpty(t, fields["created"])
 	assert.NotEmpty(t, fields["answered"])
-	assert.Equal(t, "\nTask: "+greeting+"\n\nBash: git push origin main\nPublish the branch\n", body)
+	assert.Equal(t, "\nBash: git push origin main\nPublish the branch\n\n"+
+		"Allow lets the worker run this once. Deny keeps it from running, and the worker goes on without it.\n", body)
 }
 
 func TestWithdrawnAskLeavesNoFile(t *testing.T) {

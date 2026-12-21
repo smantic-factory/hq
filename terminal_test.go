@@ -200,6 +200,23 @@ func TestTerminalAnswersACard(t *testing.T) {
 	}
 }
 
+func TestTerminalShowsACardsTaskAndWhatEachAnswerDoes(t *testing.T) {
+	_, checks := readers(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	console := terminal(t, started)
+	assign(t, started, console.cookie, greeting, named(t, "shop"))
+	next(t, checks).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":""}],"budget":1}`)
+
+	// The card names its task by number and shows its text, then says what its answers are for.
+	console.screen.shows(t, "#1 · shop")
+	console.screen.shows(t, "Task: "+greeting)
+	console.screen.shows(t, "Your task leaves this open.")
+
+	// Answering, each answer says what it does.
+	console.press(t, enter)
+	console.screen.shows(t, "Ends the task. Its other cards go with it.")
+}
+
 func TestTerminalFollowsTheQueueLive(t *testing.T) {
 	started := start(t, t.TempDir(), t.TempDir())
 	console := terminal(t, started)
