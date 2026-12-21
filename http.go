@@ -157,6 +157,8 @@ const (
 	essayTimeout = 5 * time.Minute
 	// commandmentsFile is the one document of the user's principles, in the folder the store keeps for it.
 	commandmentsFile = "COMMANDMENTS.md"
+	// goalsFile is where a repository keeps the user's goals for it, at its root.
+	goalsFile = "goals.md"
 	// essayFile holds the orchestrator's essay on the principles, after a line with the digest of the principles it read.
 	essayFile = "essay"
 	// clearedFile holds the time of the last exchange cleared from the chat. It and every one before it are left out.
@@ -2470,6 +2472,102 @@ func (s *server) take(ctx context.Context, offer entry, answer string) {
 	if s.add(ctx, offer.ID, text, offer.Dir, "", "", "", "", "", time.Time{}, false) == nil && open > 0 {
 		_, _, _ = s.orchestrate(ctx, "", "")
 	}
+}
+
+// checked finds a goal's check: a line of its own that reads Check: and then the command between backquotes.
+var checked = regexp.MustCompile("(?m)^Check: `([^`]+)`[ \t]*$")
+
+// round reads the goals in goals.md on the branch tasks in dir start from, and adds a task for each goal not met,
+// unless the goal's last task is open or the user cancelled it. A goal is known by its words, so edited words are new.
+func (s *server) round(ctx context.Context, dir string) {
+	// A git that waits, on a passphrase or a slow network, would hold the round with no card to show for it.
+	reading, stop := context.WithTimeout(ctx, gitTimeout)
+	defer stop()
+	ref := "HEAD"
+	address, _ := s.run(reading, "", "", dir, "", "git", "config", "--get", "remote.origin.url")
+	if onGitHub(strings.TrimSpace(address)) != "" {
+		branch, detached := s.run(reading, "", "", dir, "", "git", "symbolic-ref", "-q", "--short", "HEAD")
+		_, unfetched := s.run(reading, "", "", dir, "", "git", "fetch", "-q", "origin")
+		if errors.Join(detached, unfetched) != nil {
+			return
+		}
+		ref = "origin/" + strings.TrimSpace(branch)
+	}
+	commit, err := s.run(reading, "", "", dir, "", "git", "rev-parse", "--verify", "-q", ref+"^{commit}")
+	commit = strings.TrimSpace(commit)
+	written, missing := s.run(reading, "", "", dir, "", "git", "show", commit+":"+goalsFile)
+	if errors.Join(err, missing) != nil {
+		return
+	}
+	s.mu.Lock()
+	open := len(s.order)
+	s.mu.Unlock()
+	added := 0
+	// Each level-2 heading and the lines under it, up to the next one, is a goal. What comes before the first is not.
+	for _, part := range strings.Split("\n"+written, "\n## ")[1:] {
+		goal := strings.TrimSpace(part)
+		tries, last := 0, entry{}
+		for tried, err := load(s.tasks, goalTask(dir, goal, tries)); err == nil; tried, err = load(
+			s.tasks, goalTask(dir, goal, tries),
+		) {
+			tries, last = tries+1, tried
+		}
+		check := checked.FindStringSubmatch(goal)
+		if tries > 0 && (last.Answered.IsZero() || last.Answer == canceled || check == nil) {
+			continue
+		}
+		if check != nil {
+			met, err := s.passes(ctx, dir, commit, check[1])
+			if met || err != nil {
+				continue
+			}
+		}
+		// The next try starts from the last one's text, which holds the user's answers to the questions it was asked.
+		err = s.add(ctx, goalTask(dir, goal, tries), cmp.Or(last.Subject, goal), dir, "", "", "", "", "", time.Time{}, false)
+		if err == nil {
+			added++
+		}
+	}
+	// As for a task from the form, one added beside another open task waits for the orchestrator to order them.
+	if added > 0 && open+added > 1 {
+		_, _, _ = s.orchestrate(ctx, "", "")
+	}
+}
+
+// goalTask is the id of the task for a goal's try in dir, counted from 0. The same words give the same ids, so a round
+// run twice adds one task, and a new id is a version 8 UUID, which a task id and a Claude session id must be.
+func goalTask(dir, goal string, try int) string {
+	sum := sha256.Sum256([]byte(dir + "\x00" + flat(goal) + "\x00" + strconv.Itoa(try)))
+	id := uuid.UUID(sum[:16])
+	id[6], id[8] = id[6]&0x0f|0x80, id[8]&0x3f|0x80
+	return id.String()
+}
+
+// passes runs a goal's check on a clone of commit made for that run alone, where workers run and without the GitHub
+// token, as a worker's own tests run. An error means the check could not run, which says nothing of the goal.
+func (s *server) passes(ctx context.Context, dir, commit, check string) (bool, error) {
+	limited, stop := context.WithTimeout(ctx, checksTimeout)
+	defer stop()
+	clone := filepath.Join(s.trees, "goal-"+uuid.New().String())
+	defer func() {
+		removing, removed := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+		defer removed()
+		_, _ = s.run(removing, s.pool, "", "", "", "rm", "-rf", clone)
+	}()
+	_, err := s.run(
+		limited, s.pool, "", "", "", "sh", "-c",
+		`git init -q "$3" && git -C "$3" fetch -q "$1" "$2" && git -C "$3" checkout -q --detach FETCH_HEAD`,
+		"sh", dir, commit, clone,
+	)
+	if err != nil {
+		return false, fmt.Errorf("clone %s for its goals: %w", dir, err)
+	}
+	unset := make([]string, 0, 2*len(tokens))
+	for _, name := range tokens {
+		unset = append(unset, "-u", name)
+	}
+	_, failed := s.run(limited, s.pool, "", clone, "", "env", slices.Concat(unset, []string{"sh", "-c", check})...)
+	return failed == nil, ctx.Err()
 }
 
 // flat puts text on one line, so a list in a prompt keeps one item to a line and a quote matches across line breaks.
