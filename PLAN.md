@@ -315,6 +315,7 @@ One line for each piece. A new piece is a new line at the end.
 - The Chat page's orchestrator as an agent: one Claude session per conversation until Clear; three MCP tools that only read `hq`, `list_cards`, `read_task` and `search_log`, behind a key of its own; answers to cards and cancels of tasks, each on his quoted words, checked in Go; a reply that lands on the page when the turn ends, and a message left waiting by a stop answered at the next start; and with `-orchestrator <machine>` its turns on a runner of their own, which a deploy of `hq` does not cut
 - A task whose pull request is merged on GitHub without `hq` closes as `Accept`, and one whose pull request is closed there unmerged closes as `reject`, its cards off the Queue: the webhook's `pull_request` event has `hq` ask GitHub for the state of each open task's pull request in that repository, and `hq` asks the same of every open task at each start and every hour
 - A worker's question answered by the orchestrator with one of the worker's options and its reason, unless only he may decide it, with no principle on file needed; words it gives as his are logged as his only when `hq` finds them
+- The cards of the Queue and Tasks pages fit a phone's screen whatever their text: each list takes the page's width, so a card's folded task line is cut short and a long word in a task's checklist wraps
 
 ### Tests
 
@@ -329,6 +330,7 @@ The count below is the one taken on 2026-11-17. A task does not change it; `go t
 - On 2026-11-18, in a container that could not download Temporal's server, ran as root and had git 2.43, the tests that need those failed there and all others passed. In CI on GitHub all passed.
 - On 2026-11-30, in a container that ran as root and had git 2.43, all passed under the race detector except the two that make a file unwritable, which failed the same way before the change. `TestTaskInARepositoryThatCannotBranchRaisesAFailureCard` now passes under git 2.43: the task's branch is made with `git branch`, which fails in a repository with no commit.
 - On 2026-11-30, after the lint rules and the split of `step`, the same two failed in such a container and all others passed. Both passed there once run as a user other than root.
+- No test sees how a browser lays a page out: the tests read the HTML `hq` sends. On 2026-12-22 every page was rendered in Chromium as three phones (320, 360 and 412 pixels wide) and each fit the screen.
 
 ### Proven and not proven
 
