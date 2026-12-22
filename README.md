@@ -400,6 +400,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - Each question is a card of its own, and all of a task's cards come at once. Answer them in any order.
 - The card's text gives the question with the answer the orchestrator recommends, which is the first of its options.
 - An answer is added to the task's text as you give it. If `hq` restarts while some of the cards are open, the task is read again with those answers and only what is still open is asked.
+- The turn is also given the latest 50 commits on the repository's main branch, fetched from `origin` for a repository on GitHub, and its open pull requests. It never asks whether something has already been built. What main holds is built, and it asks only what that leaves open. What an open pull request holds is in progress, and it asks only what that pull request leaves undecided.
 - A choice your own words settle is not asked. The turn must quote those words, from a principle or the task, and `hq` checks the quote as it does for a worker's question.
 - The orchestrator's answer to such a choice is on the Log page, marked `orchestrator`, with your words it quoted. The worker starts with it. It is not added to the task's text, and the judge does not read it.
 - Each read replaces the answers the read before it gave, so the worker is not told an answer your reply has changed.

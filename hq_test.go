@@ -573,6 +573,8 @@ func github(t *testing.T, bare string) {
 		`case "$1 $2" in`+"\n"+
 		// gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
 		`"pr view") cat "$at.state.${3#hq/}" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;;`+"\n"+
+		// gh.pulls is what pr list prints of the open pull requests.
+		`"pr list") cat "$at.pulls" 2>/dev/null ;;`+"\n"+
 		`"pr create") cat > "$at.body"; echo "OPEN `+pullRequest+`" > "$at.state.${4#hq/}"; echo `+pullRequest+` ;;`+"\n"+
 		// gh.runs lists the commit's Actions runs, 7 otherwise; gh.base is how the latest run of workflow 11 on another
 		// commit ended, with no run there unless it is given.
@@ -2061,6 +2063,42 @@ func TestUnclearTaskFromTheFormIsAskedAboutBeforeItsWorkerStarts(t *testing.T) {
 	assert.Contains(t, again.stdin, "\n\nThe task:\n"+answered+"\n\n")
 	again.print <- typed(`{"questions":[]}`)
 	assert.Equal(t, answered, begin(t, turns, id).stdin)
+}
+
+func TestReadIsGivenWhatMainHoldsOnOriginAndTheOpenPullRequests(t *testing.T) {
+	_, checks := readers(t)
+	repo := repository(t)
+	bare := origin(t, repo, "git@github.com:acme/greet.git")
+	// Another task merged on GitHub since this repository last fetched, and one more is still a pull request.
+	tree, err := exec.Command("git", "--git-dir="+bare, "rev-parse", "main^{tree}").Output()
+	require.NoError(t, err)
+	merged, err := exec.Command("git", "--git-dir="+bare, "commit-tree", strings.TrimSpace(string(tree)), "-p", "main", "-m", "Classify typed answers").Output()
+	require.NoError(t, err)
+	require.NoError(t, exec.Command("git", "--git-dir="+bare, "update-ref", "refs/heads/main", strings.TrimSpace(string(merged))).Run())
+	require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.pulls"), []byte("- #82 Close a task from its card\nAdds Close task to each card.\n"), 0o600))
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	assign(t, started, cookie, greetingTask, repo)
+
+	read := next(t, checks)
+
+	assert.Contains(t, read.stdin, "\n\nThe latest commits on main, the latest first:\n- Classify typed answers\n- start\n")
+	assert.Contains(t, read.stdin, "\nOpen pull requests:\n- #82 Close a task from its card\nAdds Close task to each card.\n")
+	assert.Contains(t, calls(t, bare), "pr list --state open")
+	read.print <- typed(`{"questions":[]}`)
+}
+
+func TestReadOfARepositoryNotOnGitHubIsGivenItsCommits(t *testing.T) {
+	_, checks := readers(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	assign(t, started, cookie, greetingTask, repository(t))
+
+	read := next(t, checks)
+
+	assert.Contains(t, read.stdin, "\n\nThe latest commits on main, the latest first:\n- start\n\n")
+	assert.NotContains(t, read.stdin, "Open pull requests")
+	read.print <- typed(`{"questions":[]}`)
 }
 
 func TestEachChoiceATaskLeavesOpenIsACardOfItsOwnAndAllComeAtOnce(t *testing.T) {
