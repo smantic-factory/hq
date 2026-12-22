@@ -43,7 +43,8 @@ import (
 
 const (
 	usage = "usage: hq [-port 8700] [-listen 127.0.0.1] [-tailscale <machine>] [-repo /full/path/to/repository]... " +
-		"[-evaluate 24h] [-quiet 30m] [-temporal host:7233 [-workers <machine>] [-temporal-ui https://host]] <store>\n" +
+		"[-evaluate 24h] [-quiet 30m] [-temporal host:7233 [-workers <machine>] [-orchestrator <machine>] " +
+		"[-temporal-ui https://host]] <store>\n" +
 		"       hq -temporal host:7233 -runner <machine>"
 
 	orchestrator = "orchestrator"
@@ -366,10 +367,16 @@ const (
 // directory the worker is told to stay in, so each such call was the user's card. hq's .gitignore in it ignores it all.
 const scratch = ".hq-scratch"
 
+// The flags of claude that name a turn's model and the tools it may use.
+const (
+	modelFlag = "--model"
+	toolsFlag = "--tools"
+)
+
 // workerFlags keep a worker to its worktree and leave what it may run to auto mode. What auto mode blocks goes to hq
 // through relay. It still runs as the user, so they guard against slips, not attacks.
 var workerFlags = []string{
-	"--restricted", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--permission-mode", "auto",
+	"--restricted", toolsFlag, "Read,Edit,Write,Glob,Grep,Bash", "--permission-mode", "auto",
 	"--append-system-prompt", workerRules, "--max-turns", strconv.Itoa(turnCap),
 }
 
@@ -473,7 +480,7 @@ var debugging = map[string]string{
 // silent starts a turn that can only read its prompt and answer: no tools, no settings, no saved session. Its rules
 // follow.
 var silent = []string{
-	"--model", orchestratorModel, "--safe-mode", "--tools", "", "--no-session-persistence", "--system-prompt",
+	modelFlag, orchestratorModel, "--safe-mode", toolsFlag, "", "--no-session-persistence", "--system-prompt",
 }
 
 // command is one program for a runner to run in a directory on its machine, with input on stdin.
@@ -551,6 +558,8 @@ func Run(ctx context.Context, args []string, opts Options) int {
 		"letting in the devices of the user who signed it in")
 	pool := flags.String("workers", "", "run the workers of tasks that name no machine on the runner of this name, "+
 		"which shares hq's disk")
+	brain := flags.String("orchestrator", "", "run the turns that answer the chat on the runner of this name, "+
+		"so a restart of hq does not end them; it reaches hq at the address HQ_URL names there")
 	var history string
 	flags.Func(
 		"temporal-ui",
@@ -581,6 +590,7 @@ func Run(ctx context.Context, args []string, opts Options) int {
 	if *machine == "" && flags.NArg() != 1 ||
 		*machine != "" && (flags.NArg() != 0 || *carrier == "") ||
 		*pool != "" && (*carrier == "" || *machine != "") ||
+		*brain != "" && (*carrier == "" || *machine != "") ||
 		len(repos) > 0 && *machine != "" ||
 		history != "" && (*carrier == "" || *machine != "") ||
 		*tailnet != "" && *machine != "" {
@@ -592,7 +602,9 @@ func Run(ctx context.Context, args []string, opts Options) int {
 	case os.Getenv("ANTHROPIC_API_KEY") != "":
 		err = errors.New("ANTHROPIC_API_KEY is set: unset it, so workers use the signed-in Claude account")
 	case *machine == "":
-		err = serve(ctx, flags.Arg(0), *listen, *port, *tailnet, *carrier, *pool, history, repos, *every, *quiet, opts.Stdout)
+		err = serve(
+			ctx, flags.Arg(0), *listen, *port, *tailnet, *carrier, *pool, *brain, history, repos, *every, *quiet, opts.Stdout,
+		)
 	default:
 		var reached client.Client
 		reached, err = dial(*carrier)
@@ -687,7 +699,7 @@ func serve(
 	ctx context.Context,
 	store, host string,
 	port int,
-	tailnet, carrier, pool, history string,
+	tailnet, carrier, pool, brain, history string,
 	repos []string,
 	every, quiet time.Duration,
 	out io.Writer,
@@ -699,7 +711,7 @@ func serve(
 	if err != nil {
 		return err
 	}
-	site.pool, site.history, site.quiet = pool, history, quiet
+	site.pool, site.brain, site.history, site.quiet = pool, brain, history, quiet
 	listener, err := site.bind(ctx, config, host, port)
 	if err != nil {
 		return err
@@ -830,6 +842,10 @@ func newServer(ctx context.Context, store string, repos []string) (*server, stri
 	if err != nil {
 		return nil, "", fmt.Errorf("load webhook secret: %w", err)
 	}
+	reading, err := secret(filepath.Join(config, "orchestrator"))
+	if err != nil {
+		return nil, "", fmt.Errorf("load the orchestrator's key: %w", err)
+	}
 	device := filepath.Join(config, "device")
 	paired, err := os.ReadFile(device)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -868,6 +884,7 @@ func newServer(ctx context.Context, store string, repos []string) (*server, stri
 		cancels:      map[string]context.CancelFunc{},
 		token:        token,
 		signing:      signing,
+		reading:      reading,
 		pushed:       map[string]chan struct{}{},
 		device:       device,
 		devices:      devices,
@@ -900,7 +917,8 @@ func (s *server) bind(ctx context.Context, config, host string, port int) (net.L
 	if reach.IP.IsUnspecified() {
 		reach.IP = net.IPv4(127, 0, 0, 1)
 	}
-	err = os.WriteFile(filepath.Join(config, "url"), []byte("http://"+reach.String()+"\n"), 0o600)
+	s.address = "http://" + reach.String()
+	err = os.WriteFile(filepath.Join(config, "url"), []byte(s.address+"\n"), 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("publish address: %w", err)
 	}
@@ -984,7 +1002,8 @@ func (s *server) passer(ctx context.Context) (worker.Worker, error) {
 	return passer, nil
 }
 
-// resume starts a worker for each open task in the store, the oldest first, and reads the goals of each repository.
+// resume starts a worker for each open task in the store, the oldest first, answers each message still waiting for its
+// reply, and reads the goals of each repository.
 func (s *server) resume() error {
 	// Cards live in memory, so every open task's worker is asked again for where it stands.
 	stored, err := answered(s.tasks)
@@ -1000,6 +1019,16 @@ func (s *server) resume() error {
 		}
 	}
 	s.mu.Unlock()
+	// Each message a stop left waiting is answered now, in order: its turn runs again, or is joined on its runner.
+	exchanges, err := answered(s.chat)
+	if err != nil {
+		return fmt.Errorf("load the chat: %w", err)
+	}
+	for _, said := range exchanges {
+		if said.Answered.IsZero() && !loaded(said) {
+			s.workers.Go(s.converse)
+		}
+	}
 	// Goals edited while hq was off are read again, in each repository on hq's own machine.
 	local := slices.Concat(s.repos, dirs(slices.DeleteFunc(stored, func(task entry) bool { return task.Machine != "" })))
 	slices.Sort(local)
@@ -1921,7 +1950,7 @@ func (j *job) plant(ctx context.Context) error {
 func (j *job) session(ctx context.Context, limit float64) (result, error) {
 	temporary, _ := json.Marshal(filepath.Join(j.tree, scratch))
 	flags := slices.Concat(workerFlags, []string{
-		"--model", cmp.Or(j.task.Model, workerModel),
+		modelFlag, cmp.Or(j.task.Model, workerModel),
 		"--settings", strings.TrimSuffix(relay, "}") + `,"env":{"TMPDIR":` + string(temporary) + `}}`,
 	})
 	// A cent is the least Claude Code takes.

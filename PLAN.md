@@ -217,6 +217,11 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 - Asked whether the orchestrator should pick details for him and ask only important decisions, he chose "Pick details, ask me what matters": "It answers start-up questions itself, with its reason on the Log. Only decisions that change yours, can't be undone or need more budget reach you, one at a time." This overrules his 2026-11-30 choices that every choice his words do not settle is put to him and that all of a task's cards come at once. It narrows his 2026-11-16 "It should never assume" for start-up details: a choice that changes what he asked for still reaches him.
 - "Keep the Queue from going stale": at each daily review, a proposal that has waited more than three days is checked against the branch and the tasks closed since it was made, and has its numbers refreshed if its problem still happens or is withdrawn if it is fixed; each open task is checked against the decisions under "Decided by Tyler" made since it was added. Asked how several contradicted tasks should be put to him, he chose "One card per contradicted task". Asked what happens to a task's waiting questions meanwhile, he chose "Hide them until I answer the close card". Asked about a proposal the review cannot settle, he chose "Keep it and mark it as not verified".
 
+2026-12-22:
+
+- "I think we should just build an orchastrator as a seperate API? service in my cluster that can handle supervising agents, and chatting with me about tasks and what not independently from HQ." Asked how to build it, he chose "An agent in its own pod": "The same agent in a pod of its own on ripper, so deploys never cut its turns. Until workers are kept off Temporal, they could read your chat with it." The Chat page's orchestrator became that agent: it remembers the conversation until Clear, reads `hq` with tools of its own, answers cards and cancels tasks on his words, and with `-orchestrator` runs its turns on a runner of their own.
+- "Yeah I want the orchestrator to eventually be a second brain". The agent of 2026-12-22 is the base phase 2 grows from.
+
 ## Status
 
 A row of this table changes only when its phase's state changes, such as from Started to Built. What a task adds inside a phase is a new line in that phase's section under Next phases. What a task adds outside the phases is a new line at the end of "Built beyond the first plan" below.
@@ -306,6 +311,7 @@ One line for each piece. A new piece is a new line at the end.
 - His Accept holds across a conflict send-back: when the worker's commits since touch only the files hq named as conflicting, the judge reads that resolution alone, from git's merge with the conflicts marked, and work that keeps both sides and adds nothing merges once its checks pass, with no new card. Any other file changed, or a judge that is not certain or calls it risky, brings the review card back
 - Each card on the Queue page and in `hq-tui` headed by its task's number, with the task's text folded to one line, a heading for its kind that says what typed words do, and a line under each answer saying what it does; the Log shows and searches the number, and the Tasks page links each task's pull request
 - Each review checks every proposal that has waited more than three days against the commits on its branch and the tasks closed since, and refreshes its counts, withdraws it, or marks it as not verified; and checks each open task against the decisions in its repository's `PLAN.md` made since it was added, with one `close` card per task a decision goes against, which hides that task's other cards until he answers
+- The Chat page's orchestrator as an agent: one Claude session per conversation until Clear; three MCP tools that only read `hq`, `list_cards`, `read_task` and `search_log`, behind a key of its own; answers to cards and cancels of tasks, each on his quoted words, checked in Go; a reply that lands on the page when the turn ends, and a message left waiting by a stop answered at the next start; and with `-orchestrator <machine>` its turns on a runner of their own, which a deploy of `hq` does not cut
 
 ### Tests
 
@@ -397,6 +403,7 @@ Projects stay one repository each. Tyler asked whether to use a monorepo; the ad
 - A Brain page: search and rendered pages.
 - An MCP server over HTTP for linked sessions, with two tools: `capture` into the brain, and `search` over the brain and the log.
 - It also gives the orchestrator his past answers as evidence.
+- The orchestrator he chats with is where the brain starts (2026-12-22): it keeps one session per conversation and reads `hq`. Notes kept past a Clear, and reading beyond `hq`, such as his repositories and docs, come next.
 
 ### 3. Sweep
 
@@ -582,6 +589,9 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The checks of waiting proposals and open tasks run within the daily review, so on a day with no task closed they do not run.
 - A refreshed proposal keeps the time it was first made, so it is checked again at each review until he answers it.
 - A choice that would change what he asked for counts as changing a decision of his, so it reaches him. One at a time is per task: two tasks can each have a `question` card up.
+- The orchestrator may answer a card or cancel a task on his words in the chat, but Allow on a permission, Accept on a review, Approve on a task an agent added and Add task on a proposal stay his own taps, and it answers only with a card's own options.
+- The orchestrator's key is one fixed key in `~/.hq/orchestrator`, not one per turn: a worker on the home volume can already read the store the tools read.
+- Messages to the orchestrator are answered one at a time, in the order sent, so a long turn holds back the next.
 
 ## Risks
 
@@ -597,5 +607,6 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 | 8 | Temporal takes commands from anyone who can reach it. Whoever does can run a command as Tyler on every machine with a runner, read each prompt and diff in its history, and forge where a task stands, an Accept of his included, which merges work he never saw. It must be reachable only from those machines on the tailnet. | Tyler |
 | 9 | `-tailscale` lets in whatever Tailscale says is his, so a machine signed in to the tailnet as him that runs a worker or someone else's code counts as him there. It also adds `tailscale.com`, a large dependency, held at v1.104.0 because newer ones need a newer Go than the image's. A smaller design was not safe: `tailscale serve` names the user in a header, and any process on `hq`'s machine can send that header to `hq`'s port. | Tyler |
 | 10 | The workers' container must reach Temporal for its runner, so a worker there reaches it too, and Risk 8 applies to every worker: it can forge where a task stands, an Accept of his included, or run a command on any machine with a runner. Narrower mounts keep a worker from `hq`'s files, not from that, until Temporal checks who calls it. | Tyler |
+| 11 | A chat turn on the orchestrator's runner carries his conversation, his principles and the orchestrator's key through Temporal, so under Risk 10 a worker can read them, and with the key read the Queue, the tasks and the Log. He accepted this on 2026-12-22 until workers are kept off Temporal. | Tyler |
 
 The Mandate is the rule at Tyler's work that even a compromised backend must not lose customer funds. All work on `hq` must respect The Mandate: the work copy must never become a way around the reviews that protect it.

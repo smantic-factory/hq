@@ -640,7 +640,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 	_, closed, err := net.SplitHostPort(freed.Addr().String())
 	require.NoError(t, err)
 	require.NoError(t, freed.Close())
-	const usage = "usage: hq [-port 8700] [-listen 127.0.0.1] [-tailscale <machine>] [-repo /full/path/to/repository]... [-evaluate 24h] [-quiet 30m] [-temporal host:7233 [-workers <machine>] [-temporal-ui https://host]] <store>\n       hq -temporal host:7233 -runner <machine>"
+	const usage = "usage: hq [-port 8700] [-listen 127.0.0.1] [-tailscale <machine>] [-repo /full/path/to/repository]... [-evaluate 24h] [-quiet 30m] [-temporal host:7233 [-workers <machine>] [-orchestrator <machine>] [-temporal-ui https://host]] <store>\n       hq -temporal host:7233 -runner <machine>"
 
 	for _, test := range []struct {
 		name     string
@@ -660,6 +660,8 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		{name: "port in use", args: []string{"-port", port, t.TempDir()}, wantCode: 1, wantErr: "listen"},
 		{name: "workers with no temporal", args: []string{"-workers", "pool", t.TempDir()}, wantCode: 2, wantErr: usage},
 		{name: "workers for a runner", args: []string{"-temporal", "127.0.0.1:" + closed, "-runner", "lime", "-workers", "pool"}, wantCode: 2, wantErr: usage},
+		{name: "orchestrator with no temporal", args: []string{"-orchestrator", "brain", t.TempDir()}, wantCode: 2, wantErr: usage},
+		{name: "orchestrator for a runner", args: []string{"-temporal", "127.0.0.1:" + closed, "-runner", "lime", "-orchestrator", "brain"}, wantCode: 2, wantErr: usage},
 		{name: "runner with no temporal", args: []string{"-runner", "lime"}, wantCode: 2, wantErr: usage},
 		{name: "tailnet for a runner", args: []string{"-temporal", "127.0.0.1:" + closed, "-runner", "lime", "-tailscale", "hq"}, wantCode: 2, wantErr: usage},
 		{name: "temporal ui with no temporal", args: []string{"-temporal-ui", "http://temporal.example:8233", t.TempDir()}, wantCode: 2, wantErr: usage},
@@ -1393,6 +1395,42 @@ func TestWorkerOnTheWorkersRunnerOutlivesHqAndIsJoinedByTheNext(t *testing.T) {
 	// The next hq reads the result of the turn it found running, and started no second worker.
 	waitForCard(t, again, cookie, "Not merged: no GitHub Actions workflow checks this work, and nothing merges untested without you.")
 	assert.Contains(t, page(again, cookie, "/").body, "greeting.txt | 1 ")
+	assert.Empty(t, turns)
+}
+
+func TestChatTurnOnTheOrchestratorsRunnerOutlivesHqAndIsJoinedByTheNext(t *testing.T) {
+	turns := agents(t)
+	address, store, home := temporal(t), t.TempDir(), t.TempDir()
+	started := start(t, store, home, "-temporal", address, "-orchestrator", "brain")
+	runner(t, address, "brain")
+	cookie := pair(t, started)
+	message := uuid.New().String()
+	posted := request(context.Background(), http.MethodPost, started.url+"/chat", "Cookie", cookie, url.Values{"id": {message}, "message": {"What is open?"}}.Encode())
+	require.Equal(t, http.StatusSeeOther, posted.status)
+	// The turn runs where its runner was started, whose home keeps the conversation's session.
+	turn := next(t, turns)
+	here, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, here, turn.dir)
+	reached, err := carrier.Dial(carrier.Options{HostPort: address})
+	require.NoError(t, err)
+	defer reached.Close()
+	require.Equal(t, 1, joins(reached, message))
+
+	require.Equal(t, 0, started.stop())
+	select {
+	case <-turn.gone:
+		require.FailNow(t, "the turn stopped with hq")
+	default:
+	}
+	again := start(t, store, home, "-temporal", address, "-orchestrator", "brain")
+	require.Eventually(t, func() bool { return joins(reached, message) == 2 }, patience, tick)
+	turn.print <- typed(`{"reply":"Nothing is open.","tasks":[]}`)
+
+	// The next hq stores the reply of the turn it found running, and started no second one.
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(again, cookie, "/chat").body, `<p class="reply">Nothing is open.</p>`)
+	}, patience, tick)
 	assert.Empty(t, turns)
 }
 
@@ -2266,7 +2304,7 @@ func TestTaskTheChatAddsIsNotReadAgainBeforeItsWorkerStarts(t *testing.T) {
 	stopped(t, setup)
 
 	sent := say(started, cookie, uuid.New().String(), "Also end the greeting with punctuation")
-	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `"}],"order":[],"principle":false}`)
+	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `","quote":"end the greeting with punctuation"}],"order":[],"principle":false}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 	resumed := next(t, turns)
 	require.Contains(t, resumed.flags, "--resume\n")
@@ -3277,7 +3315,7 @@ func TestOrchestratorsOwnWordingOfATaskIsNotTheUsersWords(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, earlier).status)
 	stopped(t, setup)
 	sent := say(started, cookie, uuid.New().String(), "Also end the greeting with punctuation")
-	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `"}],"order":[],"principle":false}`)
+	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `","quote":"end the greeting with punctuation"}],"order":[],"principle":false}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 	resumed := next(t, turns)
 	require.Contains(t, resumed.flags, "--resume\n")
@@ -3317,7 +3355,7 @@ func TestChangesAskedForOnATaskTheChatAddedAreTheUsersWordsAndMergeWithoutThem(t
 	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, earlier).status)
 	stopped(t, setup)
 	sent := say(started, cookie, uuid.New().String(), "Also end the greeting with punctuation")
-	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `"}],"order":[],"principle":false}`)
+	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with an exclamation mark","dir":"` + repo + `","quote":"end the greeting with punctuation"}],"order":[],"principle":false}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 	resumed := next(t, turns)
 	resumed.print <- ""
@@ -3355,7 +3393,7 @@ func TestTaskWhoseMessageIsGoneIsNotMergedWithoutTheUser(t *testing.T) {
 	stopped(t, setup)
 	message := uuid.New().String()
 	sent := say(started, cookie, message, "Also end the greeting with punctuation")
-	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with punctuation","dir":"` + repo + `"}],"order":[],"principle":false}`)
+	next(t, turns).print <- typed(`{"reply":"Added.","tasks":[{"text":"End the greeting with punctuation","dir":"` + repo + `","quote":"end the greeting with punctuation"}],"order":[],"principle":false}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 	resumed := next(t, turns)
 	require.Contains(t, resumed.flags, "--resume\n")

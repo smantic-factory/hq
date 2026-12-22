@@ -34,7 +34,7 @@ A device let in through Tailscale is counted once it turns on notifications.
 
 `-tailscale` puts `hq` on your tailnet as a machine of its own, with no proxy: `./hq -tailscale hq ~/hq-store`. It serves HTTPS at `https://hq.<tailnet>.ts.net`, and every device signed in to Tailscale as you is let in there without a pairing code. See [Sign in with Tailscale](#sign-in-with-tailscale).
 
-It keeps six files in `~/.hq/`: `url`, the address its workers post to; `token`, which they send; `worker`, the key its own workers send with a permission prompt, made anew at each start; `device`, one line per paired device with its cookie hash and push subscription; `vapid`, the secret its push key is derived from; and `github`, the secret GitHub signs its webhook with (see [Conflicts GitHub tells hq of](#conflicts-github-tells-hq-of)). The path is fixed on purpose, so `hq` and its workers agree whatever `XDG_CONFIG_HOME` says.
+It keeps seven files in `~/.hq/`: `url`, the address its workers post to; `token`, which they send; `worker`, the key its own workers send with a permission prompt, made anew at each start; `device`, one line per paired device with its cookie hash and push subscription; `vapid`, the secret its push key is derived from; `github`, the secret GitHub signs its webhook with (see [Conflicts GitHub tells hq of](#conflicts-github-tells-hq-of)); and `orchestrator`, the key the orchestrator's chat turns read `hq` with. The path is fixed on purpose, so `hq` and its workers agree whatever `XDG_CONFIG_HOME` says.
 
 With `-tailscale`, `~/.hq/tailscale/` holds the state and HTTPS certificate of `hq`'s machine on the tailnet. Delete it to sign that machine out.
 
@@ -45,6 +45,8 @@ The store holds `asks/` (answered cards), `tasks/`, `chat/` (messages to the orc
 `hq` refuses to start while `ANTHROPIC_API_KEY` is set: workers would bill that API account instead of the Claude account `claude` is signed in to.
 
 `-quiet` sets how long a worker may hold its slot without making a call before you get a card about it, 30 minutes unless you say: `./hq -quiet 1h ~/hq-store`. `-quiet 0` turns that card off. See the `failure` card below.
+
+`-orchestrator` runs the turns that answer the Chat page on the runner of that name, so a deploy of `hq` does not cut them short. See [The orchestrator in a container of its own](#the-orchestrator-in-a-container-of-its-own).
 
 ## Install on a home machine
 
@@ -132,6 +134,16 @@ The workers' container needs only these parts of the home volume, each at the sa
 - `~/.hq/token`, `~/.hq/url` and `~/.hq/worker`, to read only, for the workers' hooks. `hq` writes each new key into the same `worker` file, so a mount of that one file reads it.
 
 Give it its own `~/.claude` and `~/.claude.json` on a volume of its own, so the workers' sessions outlive a restart, and sign `claude` in there once. `hq`'s own turns use the sign-in in its home, which the workers' container then never writes. A worker there cannot write `~/.hq/device`, the store's tasks, chat and principles, or `hq`'s Claude settings, and cannot read `hq`'s GitHub token. It still reaches Temporal, as its runner must: see Limits.
+
+### The orchestrator in a container of its own
+
+To keep the chat's turns running through a deploy, run them in a container of their own: the same image, started as `hq -temporal <address> -runner orchestrator`, with `HQ_URL` set to the address it reaches `hq` at, such as `http://hq:8700`. Then start `hq` with `-orchestrator orchestrator`.
+
+- Each turn runs in the folder the runner was started in, and the conversation's session lives in that container's `~/.claude`. Give it a volume of its own and sign `claude` in there once. It needs no part of `hq`'s home volume.
+- Without `HQ_URL`, its tools reach `hq` at the address `url` names.
+- When `hq` stops, a turn goes on. The next `hq` joins it and stores its reply. A turn that finished while `hq` was away is run again.
+- Only the turns that answer a message run there. The turns that order tasks, read them, answer a worker and judge work stay with `hq`.
+- If that container is down, a message waits 10 minutes for it, and its reply then says no runner took the turn. The messages after it wait their turn.
 
 ## Pair a device
 
@@ -535,7 +547,7 @@ It offers two tools:
 - `list_tasks` lists the open tasks: each one's id, repository, folder, state and text, and the folders a new task can name.
 - `add_task` takes an `id` of the agent's own, a UUID, the task's `text` and the repository's `dir`, its full path on `hq`'s machine. The task waits for your approval on a card, as one posted to `/tasks` does. Sending the same call again adds nothing.
 
-No tool answers a card or approves a task: only a paired device does. The server keeps no session and sends no stream, so `GET /mcp` is refused.
+No tool answers a card or approves a task. The server keeps no session and sends no stream, so `GET /mcp` is refused.
 
 ### The terminal UI
 
@@ -635,9 +647,19 @@ Cancel on the Tasks page stops the worker and closes the task.
 
 Close task on a question, decision or review card does the same, at once. So does a typed answer on one of those cards that starts with "close the task", "close this task", "close task", "cancel the task", "cancel this task" or "cancel task", in any case and after an optional "please". No worker turn runs and no checklist is written. Any other typed answer goes on as before.
 
-The Chat page sends a message to the orchestrator: a Claude turn with no tools that sees your principles, the task list and the last ten exchanges. The page shows those exchanges above the box. Clear the conversation, above them, leaves every exchange up to the latest one shown out of the page and out of the orchestrator's prompt. Their files stay in `<store>/chat/`, so a principle stated in them is still kept and used, and `<store>/cleared` holds the time it cleared up to. It answers, it can add tasks, which start at once, and it can reorder them. When a message is unclear, or a task would need a guess to word, it adds no task and asks you what you mean. It can only add a task in a repository an earlier task has already used, so the first task for a repository goes through the form. It cannot cancel a task or change its text.
+The Chat page sends a message to the orchestrator: a Claude agent that sees your principles, the task list and the last ten exchanges, and reads `hq` with tools of its own. The page shows those exchanges above the box, and the reply once it lands, which can take minutes. Clear the conversation, above them, leaves every exchange up to the latest one shown out of the page and out of the orchestrator's prompt. Their files stay in `<store>/chat/`, so a principle stated in them is still kept and used, and `<store>/cleared` holds the time it cleared up to. It answers, it can add tasks, which start at once, and it can reorder them. When a message is unclear, or a task would need a guess to word, it adds no task and asks you what you mean. It can only add a task in a repository an earlier task has already used, so the first task for a repository goes through the form. It cannot change a task's text.
 
 Each repository in the chat turn's list comes with the first five lines of its README.md, or of its CLAUDE.md when it has no README, cut to 300 characters, so a task goes to the repository whose code it changes and not to one that only deploys it.
+
+The orchestrator keeps one Claude session for the conversation, from the first message after a clear, so it remembers what it looked up in earlier turns. The next message after a clear starts a new session.
+
+Its tools read `hq` and change nothing. `list_cards` lists the Queue's cards with their options. `read_task` reads one task by its number, with what its worker is doing, its cards and its latest entries in the Log. `search_log` searches the Log as its search box does. They answer only the orchestrator's key, `~/.hq/orchestrator`, which `hq` hands each turn, and not the token other agents send to `/mcp`.
+
+Ask it to answer a card, such as "end #3's greeting with a period", and it answers with one of the card's own options. Ask it to cancel a task, and it cancels it. Each answer, task and cancel quotes the words of your message that ask for it, and `hq` checks in code that they are yours. One whose words are not yours, or whose card or task is not there, is not done, and the reply says so. Allow on a permission, Accept on a review, Approve on a task an agent added and Add task on a proposal stay your own taps.
+
+An answer the orchestrator gives on your words is on the Log page marked `orchestrator`, with the words it quoted. A task it cancels has `by: orchestrator` in its file in `<store>/tasks/`.
+
+A message still waiting for its reply when `hq` stops is answered at the next start, in the order sent.
 
 ### Goals
 
@@ -778,10 +800,10 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - If `hq` is killed with SIGKILL outside systemd, its workers keep running. Stop them before the next start, or two workers share one worktree. Ctrl-C, SIGTERM and a closed terminal stop them.
 - An answer tapped in the second `hq` takes to stop can be logged without reaching the worker, which then asks again after the restart.
 - `hq/<task id>` branches are never removed, merged ones included, and neither is the worktree of a cancelled task. Remove them with `rm -r` on the worktree and `git branch -d` in the repository. Until then the branch is the record of what a merge brought in.
-- A message to the orchestrator holds its request open for the whole turn, a few seconds. A turn cut short by an `hq` restart leaves the message with no reply.
+- A reply to a message on the Chat page comes after the page has loaded. Messages are answered one at a time, in the order sent, so a long turn holds back the next.
 - A file placed in `<store>/tasks/` by anything running as you starts a worker at the next `hq` start, the same way a line added to `~/.hq/device` pairs a device.
 - A card on the Principles page does not say which of the two places its file is in. `git status` in the checkout shows what a commit would carry.
-- The Queue's cards, the Workers page's list and the Tasks page's open and closed tasks refresh themselves. `hq` keeps a stream open at `/events` for each page, and sends a line when a card arrives or goes, when a task is added, ordered or closed, and every four seconds while an agent works. A page out of view skips those lines and refreshes as it comes back into view. A stream that drops is opened again by the browser, and the page refreshes then. The chat, the budgets, the Log and the Principles show what was true when the page loaded.
+- The Queue's cards, the Workers page's list, the Tasks page's open and closed tasks and the Chat page's exchanges refresh themselves. `hq` keeps a stream open at `/events` for each page, and sends a line when a card arrives or goes, when a task is added, ordered or closed, when a message or its reply is stored, and every four seconds while an agent works. A page out of view skips those lines and refreshes as it comes back into view. A stream that drops is opened again by the browser, and the page refreshes then. The budgets, the Log and the Principles show what was true when the page loaded.
 - A task's slot changing hands, such as a worker that stops before the orchestrator judges its work, shows within four seconds, not at once.
 - What an agent is doing is the last call its hook sent `hq`, which may have ended: an agent thinking after a call still shows that call. A worker on another machine always shows as "Thinking".
 - A blurb can show part of a command line, and so anything a worker put on one.
@@ -839,6 +861,11 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - A task read before budgets existed has none, and only its share caps it. So does a task the orchestrator gave none, such as one whose read failed.
 - Points are dollars at what a point cost when they were spent, and that figure moves as more runs are measured. Two tasks that cost the same dollars a week apart can show different points.
 - A number in your answer on the budget card adds that many points, and the rest of the answer is dropped.
+- The check on the orchestrator's quote proves the words are yours, not that they ask for what it did. "Do not cancel #3" holds the words "cancel #3". The chat shows each reply, and the Log each answer, with the words it quoted.
+- An answer the orchestrator gives on your words goes to the worker and the judge as your own answer.
+- A chat turn on the orchestrator's runner carries its prompt, with your conversation and principles, and the orchestrator's key through Temporal. Anything that reaches Temporal can read them, the workers' container included, and with the key read the Queue, the tasks and the Log through `/mcp`.
+- The orchestrator answers a card only with the card's own options. A card that needs typed words, or a number such as a budget, is yours.
+- The orchestrator's tools read `hq` alone: no repository, diff or worktree.
 
 ## Test
 
