@@ -2988,6 +2988,30 @@ func waiting(t *testing.T, turns <-chan turn, started site, cookie, repo, where 
 	return worker.dir, waitForCard(t, started, cookie, "<b>"+where+"</b>")
 }
 
+func TestPullRequestMergedWhileHQWasDownClosesItsTaskAtStart(t *testing.T) {
+	identity(t)
+	turns := agents(t)
+	repo := repository(t)
+	bare := origin(t, repo, "git@github.com:acme/greet.git")
+	store, home := t.TempDir(), t.TempDir()
+	first := start(t, store, home)
+	cookie := pair(t, first)
+	waiting(t, turns, first, cookie, repo, "acme/greet")
+	require.Equal(t, 0, first.stop())
+	states, err := filepath.Glob(filepath.Join(bare, "gh.state.*"))
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	require.NoError(t, os.WriteFile(states[0], []byte("MERGED "+pullRequest+"\n"), 0o600))
+
+	second := start(t, store, home)
+
+	// No delivery came, so the check hq makes at each start found the merge and closed the task.
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(second, cookie, "/tasks").body, "<span>Accept</span>")
+	}, patience, tick)
+	assert.NotContains(t, page(second, cookie, "/").body, "<article ")
+}
+
 func TestPushThatConflictsWithWorkOnACardSendsItBackToItsWorker(t *testing.T) {
 	identity(t)
 	turns := agents(t)
