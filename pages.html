@@ -25,7 +25,8 @@
   body > h1 { max-width: 42rem; margin: 0 auto; padding: 28px 20px 0; font-size: 28px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; }
   main { max-width: 42rem; margin: 0 auto; padding: 14px 12px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .status { margin: -8px 8px 2px; color: var(--soft); font-size: 14px; }
-  div[data-live] { display: grid; gap: 12px; }
+  /* A list's column takes the page's width, not its widest line's, which would push every card past a phone's edge. */
+  div[data-live] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   div[data-live]:empty { display: none; }
   form[method=get][action="/log"] { grid-template-columns: minmax(0, 1fr) auto; }
   form[method=get][action="/log"] button { width: auto; }
@@ -91,7 +92,7 @@
   .task { margin: 0 0 10px; font-size: 14px; }
   .task summary { cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; }
   .task:not([open]) summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .about { color: var(--soft); font-size: 14px; }
+  .about { color: var(--soft); font-size: 14px; overflow-wrap: anywhere; }
   /* A share sits beside its repository's name, the number lined up on the right. */
   .shares label { display: grid; grid-template-columns: minmax(0, 1fr) 6rem auto; gap: 8px; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
   .shares input { text-align: right; }
@@ -473,6 +474,7 @@ document.getElementById('notify').onclick = async () => {
 {{define "chat"}}{{template "head" "Chat"}}
 <main>
 {{with .Last}}<form method="post" action="/chat"><button name="clear" value="{{.}}" class="quiet">Clear the conversation</button></form>{{end}}
+<div id="exchanges" data-live>
 {{range .Exchanges}}
 <article>
   <p class="answer">{{.Subject}}</p>
@@ -481,6 +483,7 @@ document.getElementById('notify').onclick = async () => {
 {{else}}
 <p class="empty">No messages yet.</p>
 {{end}}
+</div>
 <form method="post" action="/chat">
   <input type="hidden" name="id" value="{{.Fresh}}">
   <textarea name="message" required aria-label="Message to the orchestrator" placeholder="Tell the orchestrator what you need"></textarea>
