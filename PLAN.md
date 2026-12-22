@@ -592,10 +592,12 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The checks of waiting proposals and open tasks run within the daily review, so on a day with no task closed they do not run.
 - A refreshed proposal keeps the time it was first made, so it is checked again at each review until he answers it.
 - A choice that would change what he asked for counts as changing a decision of his, so it reaches him. One at a time is per task: two tasks can each have a `question` card up.
-- The orchestrator may answer a card or cancel a task on his words in the chat, but Allow on a permission, Accept on a review, Approve on a task an agent added and Add task on a proposal stay his own taps, and it answers only with a card's own options.
+- The orchestrator may answer a card or cancel a task on his words in the chat, but Allow on a permission, Accept on a review, Approve on a task an agent added, Add task on a proposal and points for a task that used its budget stay his own taps, and it answers only with a card's own options. It closes a task with its own cancel, never with Close task on a card, so the task says the orchestrator closed it.
 - The orchestrator's key is one fixed key in `~/.hq/orchestrator`, not one per turn: a worker on the home volume can already read the store the tools read.
-- Messages to the orchestrator are answered one at a time, in the order sent, so a long turn holds back the next.
+- Messages to the orchestrator are answered one at a time, in the order sent, so a long turn holds back the next, and the order of a task added from the form meanwhile.
 - His "Pick details, ask me what matters" covers a worker's questions too, since the card asked whether the orchestrator should ask him only important decisions.
+- His quoted words must name the task an answer or cancel is for when they name tasks by number. Words that name no number are not tied to a task.
+- A turn run again for one message adds each task once: the task's id comes from the message and its place in the answer, so a task worded anew keeps its first words.
 
 ## Risks
 

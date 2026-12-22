@@ -219,11 +219,14 @@ const (
 		"assume something to word the task, add no task and ask the user in your reply what they mean. " +
 		"answers answers cards on the Queue the user asks you to answer: each card's id, and for each of its " +
 		"questions the label of one of that card's own options. Allow on a permission, Accept on a review, " +
-		"Approve on a task an agent added and Add task on a proposal are the user's own taps: tell the user to " +
-		"tap them on the Queue. " +
-		"cancels gives the numbers of the open tasks the user asks you to cancel. " +
+		"Approve on a task an agent added, Add task on a proposal and points for a task that used its budget are the " +
+		"user's own taps: tell the user to tap them on the Queue. " +
+		"cancels gives the numbers of the open tasks the user asks you to cancel. To close a task, cancel it: never " +
+		"answer Close task or Cancel on its card. " +
 		"Each task you add, card you answer and task you cancel carries quote: the words of the user's message " +
 		"that ask for it, copied exactly. " +
+		"A message you are given a second time in this conversation was not answered: hq never read your answer. " +
+		"Answer it again in full, with every task, answer and cancel it asks for. " +
 		"You cannot change a task's text: tell the user to use the Tasks page for that and " +
 		"for the first task in a new directory, and the Workers page to set a project's budget. " +
 		"order decides which open task gets the next free worker: give the numbers of the open " +
@@ -795,9 +798,15 @@ func (s *server) decide(form url.Values, by, evidence string) error {
 		}
 		return errSettled
 	}
-	ask := s.open[at]
-	if by != device && (ask.Kind == permission || reserved[[2]string{ask.Kind, picked(form, 0)}]) {
+	ask, label := s.open[at], picked(form, 0)
+	does, _, _ := asks(label)
+	switch {
+	case by == device:
+	case ask.Kind == permission || ask.Cause == exhausted || reserved[[2]string{ask.Kind, label}]:
 		return errors.New("only the user may give this answer, with a tap on the Queue")
+	// What a card's close does is recorded as the user's, so the orchestrator closes a task with its own cancel.
+	case does == closeTask || ask.Kind == approval && label == cancel:
+		return errors.New("to close a task, cancel it by its number")
 	}
 	reply, err := ask.reply(form)
 	if err != nil {
@@ -2272,8 +2281,8 @@ func (s *server) talk(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/chat", http.StatusSeeOther)
 }
 
-// converse answers the oldest message to the orchestrator still waiting for its reply, and stores the reply. Each
-// message sent starts one, as does each start of hq for each message still waiting, so all are answered in order.
+// converse answers the oldest message to the orchestrator still waiting for its reply. Each message sent starts one,
+// as does each start of hq for each message still waiting, so all are answered in order.
 func (s *server) converse() {
 	s.turn.Lock()
 	defer s.turn.Unlock()
@@ -2281,24 +2290,8 @@ func (s *server) converse() {
 	exchanges, err := answered(s.chat)
 	s.mu.Unlock()
 	exchanges = slices.DeleteFunc(exchanges, func(said entry) bool { return !said.Answered.IsZero() || loaded(said) })
-	if err != nil || len(exchanges) == 0 {
-		return
-	}
-	said := slices.MinFunc(exchanges, func(a, b entry) int { return a.Created.Compare(b.Created) })
-	reply, kept := s.orchestrate(s.ctx, said)
-	// A turn cut by hq's stop leaves its message waiting, for the next start to run again or join on its runner.
-	if s.ctx.Err() != nil {
-		return
-	}
-	said.Answer, said.Answered, said.By = reply, time.Now().UTC(), orchestrator
-	if kept {
-		said.Kind = principle
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// A reply that cannot be stored leaves its message waiting, and the next start of hq runs it again.
-	if write(s.chat, said) == nil {
-		s.touch()
+	if err == nil && len(exchanges) > 0 {
+		s.orchestrate(s.ctx, slices.MinFunc(exchanges, func(a, b entry) int { return a.Created.Compare(b.Created) }))
 	}
 }
 
@@ -2306,19 +2299,16 @@ func (s *server) converse() {
 func (s *server) reorder(ctx context.Context) {
 	s.turn.Lock()
 	defer s.turn.Unlock()
-	_, _ = s.orchestrate(ctx, entry{})
+	s.orchestrate(ctx, entry{})
 }
 
-// orchestrate runs one orchestrator turn: given a message it answers it, may act on it and says whether it is a
-// principle; given none it only orders the open tasks. The caller holds s.turn, so each turn sees the last.
-func (s *server) orchestrate(ctx context.Context, said entry) (string, bool) {
-	seen, err := s.agenda()
-	if err != nil {
-		return "The orchestrator did not answer: " + err.Error(), false
-	}
+// orchestrate runs one orchestrator turn: given a message it answers it, acts on it and stores the reply; given none
+// it only orders the open tasks. The caller holds s.turn, so each turn sees the last.
+func (s *server) orchestrate(ctx context.Context, said entry) {
+	seen, failed := s.agenda()
 	// The turn names a task by its number,
 	// its place among all tasks by when it was added, which is what the Tasks page shows.
-	var listed []string
+	listed := make([]string, 0, len(seen.tasks))
 	for _, task := range slices.SortedFunc(
 		slices.Values(seen.tasks),
 		func(a, b entry) int { return a.Created.Compare(b.Created) },
@@ -2326,9 +2316,19 @@ func (s *server) orchestrate(ctx context.Context, said entry) (string, bool) {
 		listed = append(listed, task.ID)
 	}
 	var turn chatTurn
-	limited, stop := context.WithTimeout(ctx, talkTimeout)
+	limit := chatTimeout
+	if said.ID != "" {
+		limit = talkTimeout
+	}
+	limited, stop := context.WithTimeout(ctx, limit)
 	defer stop()
-	failed := s.think(limited, said, seen, seen.prompt(listed, said.Subject), &turn)
+	if failed == nil {
+		failed = s.think(limited, said, seen, seen.prompt(listed, said.Subject), &turn)
+	}
+	// A turn cut by hq's stop leaves its message waiting, for the next start to run again or join on its runner.
+	if failed != nil && s.ctx.Err() != nil {
+		return
+	}
 	if failed != nil {
 		// A result that could not be read in full does nothing, orders nothing, holds nothing back and keeps no principle.
 		turn = chatTurn{Reply: "The orchestrator did not answer: " + failed.Error()}
@@ -2337,7 +2337,8 @@ func (s *server) orchestrate(ctx context.Context, said entry) (string, bool) {
 	if said.Subject == "" {
 		turn.Tasks, turn.Answers, turn.Cancels, turn.Principle = nil, nil, nil, false
 	}
-	listed, notes := s.act(limited, said, turn, dirs(seen.tasks), listed)
+	// What the turn answered is done and stored even as hq stops, so a message is never acted on and left waiting.
+	listed, notes := s.act(context.WithoutCancel(limited), said, turn, dirs(seen.tasks), listed)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The tasks the turn ordered lead, in its order.
@@ -2360,9 +2361,16 @@ func (s *server) orchestrate(ctx context.Context, said entry) (string, bool) {
 			}
 		}
 	}
+	// A reply that cannot be stored leaves its message waiting, and the next start of hq runs it again.
+	if said.ID != "" {
+		said.Answer, said.Answered, said.By = turn.Reply+notes, time.Now().UTC(), orchestrator
+		if turn.Principle {
+			said.Kind = principle
+		}
+		_ = write(s.chat, said)
+	}
 	s.hand()
 	s.touch()
-	return turn.Reply + notes, turn.Principle
 }
 
 // chatTurn is what an orchestrator turn over the task list answers. Tasks, answers and cancels each carry the words of
@@ -2390,9 +2398,6 @@ type chatTurn struct {
 	Held      []int `json:"held"`
 	Principle bool  `json:"principle"`
 }
-
-// sessionUsed ends what Claude Code says when told to start a session under an id one already has.
-const sessionUsed = "is already in use"
 
 // think runs the orchestrator's turn. A turn that only orders has no tools. A message is answered by the agent the user
 // talks to: one session for the conversation since the last clear, with tools that read hq, on the brain's runner.
@@ -2432,19 +2437,20 @@ func (s *server) think(ctx context.Context, said entry, seen agenda, prompt stri
 	var err error
 	for _, try := range tries {
 		_, err = s.claude(ctx, s.brain, said.ID, dir, prompt, chatSchema, turn, slices.Concat(flags, try)...)
-		if err == nil || !strings.Contains(err.Error(), sessionLost) && !strings.Contains(err.Error(), sessionUsed) {
+		if err == nil ||
+			!strings.Contains(err.Error(), sessionLost) && !strings.Contains(err.Error(), "is already in use") {
 			break
 		}
 	}
 	return err
 }
 
-// act does what a turn's answer asks, each only when the words it quotes are the user's: it adds tasks, answers cards
-// and cancels tasks. It returns listed with each task it added, or an empty id, and a line on each thing it did not do.
+// act does what a turn's answer asks when the words it quotes are the user's: it adds each task once, answers cards and
+// cancels tasks. It returns listed with each task it added, or an empty id, and a line on each thing it did not do.
 func (s *server) act(ctx context.Context, said entry, turn chatTurn, known, listed []string) ([]string, string) {
 	notes := ""
-	for _, task := range turn.Tasks {
-		id, start, err := uuid.New().String(), time.Time{}, spoken(said.Subject, task.Quote)
+	for at, task := range turn.Tasks {
+		id, start, err := derived(said.ID, strconv.Itoa(at)), time.Time{}, spoken(said.Subject, task.Quote, 0)
 		if err == nil && task.Start != "" {
 			start, err = time.Parse(time.RFC3339, task.Start)
 			if err != nil {
@@ -2461,6 +2467,10 @@ func (s *server) act(ctx context.Context, said entry, turn chatTurn, known, list
 				Budget: task.Budget,
 			})
 		}
+		// The task the first run of this message added stands, in that run's words.
+		if errors.Is(err, errUsed) {
+			err = nil
+		}
 		if err != nil {
 			notes += "\nNot added: " + err.Error()
 			id = ""
@@ -2468,20 +2478,13 @@ func (s *server) act(ctx context.Context, said entry, turn chatTurn, known, list
 		listed = append(listed, id)
 	}
 	for _, given := range turn.Answers {
-		form := url.Values{"id": {given.Card}}
-		for i, label := range given.Labels {
-			form.Set(field(i), label)
-		}
-		err := spoken(said.Subject, given.Quote)
-		if err == nil {
-			err = s.decide(form, orchestrator, given.Quote)
-		}
+		err := s.respond(said.Subject, given.Card, given.Quote, given.Labels, listed)
 		if err != nil {
 			notes += "\nNot answered: " + err.Error()
 		}
 	}
 	for _, ended := range turn.Cancels {
-		err := spoken(said.Subject, ended.Quote)
+		err := spoken(said.Subject, ended.Quote, ended.Task)
 		if err == nil && (ended.Task < 1 || ended.Task > len(listed) || listed[ended.Task-1] == "") {
 			err = fmt.Errorf("no task has the number %d", ended.Task)
 		}
@@ -2495,10 +2498,41 @@ func (s *server) act(ctx context.Context, said entry, turn chatTurn, known, list
 	return listed, notes
 }
 
+// respond gives a card the labels a turn chose for it, when quote is the user's words in message. listed holds the id
+// of each task under its number.
+func (s *server) respond(message, card, quote string, labels, listed []string) error {
+	form := url.Values{"id": {card}}
+	for i, label := range labels {
+		form.Set(field(i), label)
+	}
+	// A card's task is named by its number. A card of no task, or of one added since the turn began, has none.
+	number := 0
+	s.mu.Lock()
+	at := slices.IndexFunc(s.open, func(h *held) bool { return h.ID == card })
+	if at >= 0 && s.open[at].Session != "" {
+		number = slices.Index(listed, s.open[at].Session) + 1
+	}
+	s.mu.Unlock()
+	err := spoken(message, quote, number)
+	if err != nil {
+		return err
+	}
+	return s.decide(form, orchestrator, quote)
+}
+
+// numbered finds the numbers a message names tasks by, each after a "#".
+var numbered = regexp.MustCompile(`#(\d+)`)
+
 // spoken checks that quote is the user's own words in message. A message too short to quote a part of is quoted whole.
-func spoken(message, quote string) error {
+// A quote that names tasks by number must name number, the task it acts on, when that is not 0.
+func spoken(message, quote string, number int) error {
 	if flat(quote) != flat(message) && !quoted(message, quote) {
 		return fmt.Errorf("%q is not the user's words", quote)
+	}
+	numbers := numbered.FindAllStringSubmatch(quote, -1)
+	if number > 0 && len(numbers) > 0 &&
+		!slices.ContainsFunc(numbers, func(match []string) bool { return match[1] == strconv.Itoa(number) }) {
+		return fmt.Errorf("%q does not name #%d", quote, number)
 	}
 	return nil
 }
@@ -3109,8 +3143,9 @@ func (s *server) round(ctx context.Context, dir string) {
 	for _, part := range strings.Split("\n"+written, "\n## ")[1:] {
 		goal := strings.TrimSpace(part)
 		tries, last := 0, entry{}
-		for tried, err := load(s.tasks, goalTask(dir, goal, tries)); err == nil; tried, err = load(
-			s.tasks, goalTask(dir, goal, tries),
+		// Each try of a goal, counted from 0, is the task named by the directory, the goal's words and the try.
+		for tried, err := load(s.tasks, derived(dir, flat(goal), strconv.Itoa(tries))); err == nil; tried, err = load(
+			s.tasks, derived(dir, flat(goal), strconv.Itoa(tries)),
 		) {
 			tries, last = tries+1, tried
 		}
@@ -3127,7 +3162,7 @@ func (s *server) round(ctx context.Context, dir string) {
 		// The next try starts from the last one's text, which holds the user's answers to the questions it was asked. The
 		// goal's tries share one budget.
 		err = s.add(ctx, entry{
-			ID: goalTask(dir, goal, tries), Subject: cmp.Or(last.Subject, goal), Dir: dir,
+			ID: derived(dir, flat(goal), strconv.Itoa(tries)), Subject: cmp.Or(last.Subject, goal), Dir: dir,
 			Budget: last.Budget, Total: last.Total,
 		})
 		if err == nil {
@@ -3160,10 +3195,10 @@ func (s *server) branch(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(commit), nil
 }
 
-// goalTask is the id of the task for a goal's try in dir, counted from 0. The same words give the same ids, so a round
-// run twice adds one task, and a new id is a version 8 UUID, which a task id and a Claude session id must be.
-func goalTask(dir, goal string, try int) string {
-	sum := sha256.Sum256([]byte(dir + "\x00" + flat(goal) + "\x00" + strconv.Itoa(try)))
+// derived is the id of the task that parts name. The same parts give the same id, so work run twice adds one task, and
+// a new id is a version 8 UUID, which a task id and a Claude session id must be.
+func derived(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	id := uuid.UUID(sum[:16])
 	id[6], id[8] = id[6]&0x0f|0x80, id[8]&0x3f|0x80
 	return id.String()

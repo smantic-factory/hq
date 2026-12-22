@@ -2163,7 +2163,7 @@ func hqTools(t *testing.T, run turn) (string, string) {
 	require.NoError(t, json.Unmarshal([]byte(config), &parsed))
 	require.Len(t, parsed.Servers, 1)
 	server := parsed.Servers["hq"]
-	require.Equal(t, "http", server.Type)
+	assert.Equal(t, "http", server.Type)
 	address, found := strings.CutPrefix(server.URL, "${HQ_URL:-")
 	require.True(t, found)
 	address, found = strings.CutSuffix(address, "}/mcp")
@@ -2286,8 +2286,8 @@ func TestOrchestratorAnswersACardTheUserAsksItTo(t *testing.T) {
 	begin(t, turns, id).print <- typed(askResult)
 	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
 
-	sent := say(started, cookie, uuid.New().String(), "End the greeting with a period")
-	next(t, turns).print <- typed(`{"reply":"Answered.","tasks":[],"answers":[{"card":"` + asked + `","labels":["Period"],"quote":"greeting with a period"}]}`)
+	sent := say(started, cookie, uuid.New().String(), "End #1's greeting with a period")
+	next(t, turns).print <- typed(`{"reply":"Answered.","tasks":[],"answers":[{"card":"` + asked + `","labels":["Period"],"quote":"#1's greeting with a period"}]}`)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 
 	// The worker goes on with the answer, and the Log says the orchestrator gave it.
@@ -2298,7 +2298,7 @@ func TestOrchestratorAnswersACardTheUserAsksItTo(t *testing.T) {
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "<span>decision</span> <span>#1</span> <span>orchestrator</span>")
 	assert.Contains(t, log, `<p class="answer">Period</p>`)
-	assert.Contains(t, log, "\n\nEvidence, in your words: greeting with a period</pre>")
+	assert.Contains(t, log, "\n\nEvidence, in your words: #1&#39;s greeting with a period</pre>")
 	assert.Contains(t, page(started, cookie, "/chat").body, `<p class="reply">Answered.</p>`)
 }
 
@@ -2328,9 +2328,11 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		message string
+		// kinds are the runs of hq's own that ask answers itself, from reads.
+		kinds []string
 		// ask starts hq with a card on the Queue, and returns hq, the device's cookie, the card's id and the part of its
 		// text that finds it.
-		ask    func(t *testing.T, turns <-chan turn) (site, string, string, string)
+		ask    func(t *testing.T, turns, reads <-chan turn) (site, string, string, string)
 		result func(card string) string
 		want   string
 	}{
@@ -2355,7 +2357,7 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 		{
 			name:    "AcceptOnAReview",
 			message: "Merge the greeting task",
-			ask: func(t *testing.T, turns <-chan turn) (site, string, string, string) {
+			ask: func(t *testing.T, turns, _ <-chan turn) (site, string, string, string) {
 				started := start(t, t.TempDir(), t.TempDir())
 				cookie := pair(t, started)
 				begin(t, turns, assign(t, started, cookie, greeting, repository(t))).print <- typed(doneResult)
@@ -2369,7 +2371,7 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 		{
 			name:    "AllowOnAPermission",
 			message: "Let the worker push the greeting",
-			ask: func(t *testing.T, turns <-chan turn) (site, string, string, string) {
+			ask: func(t *testing.T, turns, _ <-chan turn) (site, string, string, string) {
 				started := start(t, t.TempDir(), t.TempDir())
 				cookie := pair(t, started)
 				_, _, permission := asking(t, turns, started, cookie, repository(t))
@@ -2383,12 +2385,7 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 		{
 			name:    "ApproveOnATaskAnAgentAdded",
 			message: "Start the task the agent added",
-			ask: func(t *testing.T, turns <-chan turn) (site, string, string, string) {
-				started := start(t, t.TempDir(), t.TempDir())
-				cookie := pair(t, started)
-				delegated(t, started, greeting, repository(t))
-				return started, cookie, waitForCard(t, started, cookie, "An agent added this task."), "An agent added this task."
-			},
+			ask:     delegation,
 			result: func(card string) string {
 				return `{"reply":"Started.","answers":[{"card":"` + card + `","labels":["Approve"],"quote":"Start the task the agent added"}]}`
 			},
@@ -2397,7 +2394,7 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 		{
 			name:    "AddTaskOnAProposal",
 			message: "Add the proposal about canceling",
-			ask: func(t *testing.T, turns <-chan turn) (site, string, string, string) {
+			ask: func(t *testing.T, turns, _ <-chan turn) (site, string, string, string) {
 				repo := repository(t)
 				started, cookie, review := evaluating(t, turns, t.TempDir(), t.TempDir(), repo)
 				review.print <- typed(`{"report":"Tasks are canceled early.","proposals":[` +
@@ -2409,6 +2406,55 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 				return `{"reply":"Added.","answers":[{"card":"` + card + `","labels":["Add task"],"quote":"Add the proposal about canceling"}]}`
 			},
 			want: "Not answered: only the user may give this answer, with a tap on the Queue",
+		},
+		{
+			name:    "PointsForATaskThatUsedItsBudget",
+			message: "Give the greeting task 2 more points",
+			kinds:   []string{clarifyAsk},
+			ask: func(t *testing.T, turns, reads <-chan turn) (site, string, string, string) {
+				started := start(t, t.TempDir(), t.TempDir())
+				cookie := pair(t, started)
+				id := assign(t, started, cookie, greetingTask, repository(t))
+				next(t, reads).print <- typed(`{"questions":[],"budget":2}`)
+				// The first run uses 2 points, at a dollar: the whole budget.
+				week := time.Now().Add(72 * time.Hour).Truncate(time.Second).UTC()
+				begin(t, turns, id).print <- limits(0.2, week) + "\n" + limits(0.22, week) + "\n" + costing(greetingAsk, "1")
+				asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+				require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+				const shows = "This task has used its budget"
+				return started, cookie, waitForCard(t, started, cookie, shows), shows
+			},
+			result: func(card string) string {
+				return `{"reply":"Added.","answers":[{"card":"` + card + `","labels":["Add 2 points"],"quote":"Give the greeting task 2 more points"}]}`
+			},
+			want: "Not answered: only the user may give this answer, with a tap on the Queue",
+		},
+		{
+			name:    "CloseTaskOnACard",
+			message: "Close the greeting task",
+			ask:     question,
+			result: func(card string) string {
+				return `{"reply":"Closed.","answers":[{"card":"` + card + `","labels":["Close task"],"quote":"Close the greeting task"}]}`
+			},
+			want: "Not answered: to close a task, cancel it by its number",
+		},
+		{
+			name:    "CancelOnATaskAnAgentAdded",
+			message: "Drop the task the agent added",
+			ask:     delegation,
+			result: func(card string) string {
+				return `{"reply":"Dropped.","answers":[{"card":"` + card + `","labels":["Cancel"],"quote":"Drop the task the agent added"}]}`
+			},
+			want: "Not answered: to close a task, cancel it by its number",
+		},
+		{
+			name:    "AnswerInWordsThatNameAnotherTask",
+			message: "End #2 with a period",
+			ask:     question,
+			result: func(card string) string {
+				return `{"reply":"Answered.","answers":[{"card":"` + card + `","labels":["Period"],"quote":"End #2 with a period"}]}`
+			},
+			want: "Not answered: \"End #2 with a period\" does not name #1",
 		},
 		{
 			name:    "CancelInWordsThatAreNotTheUsers",
@@ -2428,10 +2474,19 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 			},
 			want: "Not canceled: no task has the number 9",
 		},
+		{
+			name:    "CancelInWordsThatNameAnotherTask",
+			message: "Cancel #2",
+			ask:     question,
+			result: func(string) string {
+				return `{"reply":"Canceled.","cancels":[{"task":1,"quote":"Cancel #2"}]}`
+			},
+			want: "Not canceled: \"Cancel #2\" does not name #1",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			turns := agents(t)
-			started, cookie, asked, shows := test.ask(t, turns)
+			turns, reads := fakes(t, test.kinds...)
+			started, cookie, asked, shows := test.ask(t, turns, reads)
 
 			sent := say(started, cookie, uuid.New().String(), test.message)
 			next(t, turns).print <- typed(test.result(asked))
@@ -2446,12 +2501,23 @@ func TestOrchestratorDoesOnlyWhatTheUserAskedAndMayLeaveToItself(t *testing.T) {
 
 // question starts hq with a task whose worker asks which mark ends the greeting. It returns hq, the device's cookie,
 // the card and the card's question.
-func question(t *testing.T, turns <-chan turn) (site, string, string, string) {
+func question(t *testing.T, turns, _ <-chan turn) (site, string, string, string) {
 	t.Helper()
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	begin(t, turns, assign(t, started, cookie, greeting, repository(t))).print <- typed(askResult)
 	const shows = "Which mark should the greeting end with?"
+	return started, cookie, waitForCard(t, started, cookie, shows), shows
+}
+
+// delegation starts hq with a task an agent added, which waits for the user's approval. It returns hq, the device's
+// cookie, the approval's card and the card's text.
+func delegation(t *testing.T, _, _ <-chan turn) (site, string, string, string) {
+	t.Helper()
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	delegated(t, started, greeting, repository(t))
+	const shows = "An agent added this task."
 	return started, cookie, waitForCard(t, started, cookie, shows), shows
 }
 
@@ -2512,6 +2578,55 @@ func TestMessageLeftWaitingByAStopIsAnsweredAtTheNextStart(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(page(again, cookie, "/chat").body, `<p class="reply">Nothing is open.</p>`)
 	}, patience, tick)
+	assert.Empty(t, turns)
+}
+
+func TestMessageAnsweredAgainAddsItsTaskOnce(t *testing.T) {
+	turns := agents(t)
+	store, home, repo := t.TempDir(), t.TempDir(), repository(t)
+	started := start(t, store, home)
+	cookie := pair(t, started)
+	// A task closed in the directory lets the orchestrator add tasks there.
+	first := assign(t, started, cookie, greeting, repo)
+	worker := begin(t, turns, first)
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, first).status)
+	stopped(t, worker)
+
+	// The turn adds its task, which starts in 2099, but its reply cannot be stored: the message waits for one.
+	message := uuid.New().String()
+	posted := request(context.Background(), http.MethodPost, started.url+"/chat", "Cookie", cookie, url.Values{"id": {message}, "message": {"Add a task to greet in French"}}.Encode())
+	require.Equal(t, http.StatusSeeOther, posted.status)
+	orchestrator := next(t, turns)
+	chat := filepath.Join(store, "chat")
+	require.NoError(t, os.Chmod(chat, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(chat, 0o700) })
+	orchestrator.print <- typed(`{"reply":"Added.","tasks":[{"text":"Greet in French","dir":"` + repo + `",` +
+		`"start":"2099-01-01T00:00:00Z","budget":1,"quote":"Add a task to greet in French"}]}`)
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(started, cookie, "/tasks").body, "<pre>Greet in French</pre>")
+	}, patience, tick)
+	require.Equal(t, 0, started.stop())
+	require.NoError(t, os.Chmod(chat, 0o700))
+
+	// The next start answers the message again, in the session the first turn made, and does not add the task twice,
+	// though it words it anew.
+	again := start(t, store, home)
+	rerun := next(t, turns)
+	assert.Contains(t, rerun.stdin, "Message from the user:\nAdd a task to greet in French\n")
+	assert.Contains(t, rerun.flags, "--session-id\n"+message+"\n")
+	rerun.print <- "exit:1\nError: Session ID " + message + " is already in use."
+	resumed := next(t, turns)
+	assert.Contains(t, resumed.flags, "--resume\n"+message+"\n")
+	resumed.print <- typed(`{"reply":"Added.","tasks":[{"text":"Add a French greeting","dir":"` + repo + `",` +
+		`"start":"2099-01-01T00:00:00Z","budget":1,"quote":"Add a task to greet in French"}]}`)
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(again, cookie, "/chat").body, `<p class="reply">Added.</p>`)
+	}, patience, tick)
+	// The task the first turn added stands, in its words.
+	tasks := page(again, cookie, "/tasks").body
+	assert.Equal(t, 1, strings.Count(tasks, "<pre>Greet in French</pre>"))
+	assert.NotContains(t, tasks, "Add a French greeting")
+	assert.NotContains(t, page(again, cookie, "/chat").body, "Not added")
 	assert.Empty(t, turns)
 }
 
