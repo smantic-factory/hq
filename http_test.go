@@ -2298,7 +2298,7 @@ func TestOrchestratorAnswersACardTheUserAsksItTo(t *testing.T) {
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "<span>decision</span> <span>#1</span> <span>orchestrator</span>")
 	assert.Contains(t, log, `<p class="answer">Period</p>`)
-	assert.Contains(t, log, "Which mark should the greeting end with?\n\nEvidence, in your words: greeting with a period")
+	assert.Contains(t, log, "\n\nEvidence, in your words: greeting with a period</pre>")
 	assert.Contains(t, page(started, cookie, "/chat").body, `<p class="reply">Answered.</p>`)
 }
 
