@@ -2042,7 +2042,7 @@ func TestUnclearTaskFromTheFormIsAskedAboutBeforeItsWorkerStarts(t *testing.T) {
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	check := next(t, checks)
 	assert.Contains(t, check.stdin, "\n\nThe task:\n"+greetingTask+"\n\n")
-	check.print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Exclamation mark","Period"],"quote":""}]}`)
+	check.print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Exclamation mark","Period"],"quote":"","why":"It is how greetings end.","important":true}]}`)
 
 	// The card names its task by number, with the task's text folded under it. Its own text is the question and
 	// the answer the orchestrator would give, which is the first of its options.
@@ -2102,7 +2102,7 @@ func TestReadOfARepositoryNotOnGitHubIsGivenItsCommits(t *testing.T) {
 	read.print <- typed(`{"questions":[]}`)
 }
 
-func TestEachChoiceATaskLeavesOpenIsACardOfItsOwnAndAllComeAtOnce(t *testing.T) {
+func TestChoicesLeftToTheUserAreAskedOneAtATime(t *testing.T) {
 	turns, checks := readers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
@@ -2111,33 +2111,35 @@ func TestEachChoiceATaskLeavesOpenIsACardOfItsOwnAndAllComeAtOnce(t *testing.T) 
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	// A question or an option of several lines is put on one line, and one with no words is left out.
 	next(t, checks).print <- typed(`{"questions":[` +
-		`{"question":"Which mark should the\ngreeting end with?","options":["Period","Exclamation\nmark",""],"quote":""},` +
-		`{"question":" ","options":["Yes"],"quote":""},` +
-		`{"question":"Which greetings should change?","options":[],"quote":""}]}`)
+		`{"question":"Which mark should the\ngreeting end with?","options":["Period","Exclamation\nmark",""],"quote":"","why":"","important":true},` +
+		`{"question":" ","options":["Yes"],"quote":"","why":"","important":true},` +
+		`{"question":"Which greetings should change?","options":[],"quote":"","why":"","important":false}]}`)
 
-	// Both cards are up together, each with one question and its own push.
+	// Only the first is put to the user, with its own push.
 	mark := waitForCard(t, started, cookie, "<pre>Which mark should the greeting end with?\n\nRecommended: Period</pre>")
-	which := waitForCard(t, started, cookie, "<pre>Which greetings should change?</pre>")
 	queue := page(started, cookie, "/").body
-	assert.Contains(t, queue, "2 waiting on you")
-	assert.Equal(t, 2, strings.Count(queue, questionHeading))
+	assert.Contains(t, queue, "1 waiting on you")
 	assert.Contains(t, queue, `<button name="q0" value="Exclamation mark">`)
 	assert.NotContains(t, queue, `name="q1`)
-	require.Eventually(t, func() bool { return len(device.received()) == 2 }, patience, tick)
+	assert.NotContains(t, queue, "Which greetings should change?")
+	require.Eventually(t, func() bool { return len(device.received()) == 1 }, patience, tick)
 	assert.Empty(t, turns)
 
-	// They are answered in any order. An answer is part of the task at once, and the task is read again only when no card is left.
-	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {which}, "q0other": {"Only the first one"}}).status)
-	second := "\n\nhq asked: Which greetings should change?\nYou answered: Only the first one"
-	require.Eventually(t, func() bool { return strings.Contains(page(started, cookie, "/tasks").body, greetingTask+second) }, patience, tick)
-	assert.Equal(t, mark, card(page(started, cookie, "/").body, "Which mark should the greeting end with?"))
-	assert.Empty(t, checks)
-
+	// The answer is part of the task, which is read again and puts the next to the user. One with no options to pick
+	// from is put to them too.
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {mark}, "q0": {"Period"}}).status)
-	answered := greetingTask + second + "\n\nhq asked: Which mark should the greeting end with?\nYou answered: Period"
+	first := "\n\nhq asked: Which mark should the greeting end with?\nYou answered: Period"
 	again := next(t, checks)
-	assert.Contains(t, again.stdin, "\n\nThe task:\n"+answered+"\n\n")
-	again.print <- typed(`{"questions":[]}`)
+	assert.Contains(t, again.stdin, "\n\nThe task:\n"+greetingTask+first+"\n\n")
+	again.print <- typed(`{"questions":[{"question":"Which greetings should change?","options":[],"quote":"","why":"","important":false}]}`)
+	which := waitForCard(t, started, cookie, "<pre>Which greetings should change?</pre>")
+	require.Eventually(t, func() bool { return len(device.received()) == 2 }, patience, tick)
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {which}, "q0other": {"Only the first one"}}).status)
+	answered := greetingTask + first + "\n\nhq asked: Which greetings should change?\nYou answered: Only the first one"
+	last := next(t, checks)
+	assert.Contains(t, last.stdin, "\n\nThe task:\n"+answered+"\n\n")
+	last.print <- typed(`{"questions":[]}`)
 	assert.Equal(t, answered, begin(t, turns, id).stdin)
 	log := page(started, cookie, "/log").body
 	assert.Equal(t, 2, strings.Count(log, "<span>question</span> <span>#1</span> <span>device</span>"))
@@ -2145,16 +2147,15 @@ func TestEachChoiceATaskLeavesOpenIsACardOfItsOwnAndAllComeAtOnce(t *testing.T) 
 	assert.Contains(t, log, `<p class="answer">Period</p>`)
 }
 
-func TestCanceledTaskLosesEveryQuestionCard(t *testing.T) {
+func TestCanceledTaskLosesItsQuestionCard(t *testing.T) {
 	turns, checks := readers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	next(t, checks).print <- typed(`{"questions":[` +
-		`{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":""},` +
-		`{"question":"Which greetings should change?","options":["All of them","Only the first"],"quote":""}]}`)
+		`{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"","why":"","important":true},` +
+		`{"question":"Which greetings should change?","options":["All of them","Only the first"],"quote":"","why":"","important":true}]}`)
 	waitForCard(t, started, cookie, "Which mark should the greeting end with?")
-	waitForCard(t, started, cookie, "Which greetings should change?")
 
 	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, id).status)
 
@@ -2175,19 +2176,37 @@ func TestChoiceTheUsersOwnWordsSettleIsAnsweredForThemAndToldToTheWorker(t *test
 	check := next(t, checks)
 	assert.Contains(t, check.stdin, "Principles the user has stated:\n- "+periodRule+"\n")
 	// The quote may break its lines differently from the user's message; it is still their words.
-	check.print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"End every sentence a program prints\nwith a period"}]}`)
+	check.print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"End every sentence a program prints\nwith a period","why":"The principle says so.","important":true}]}`)
 
-	// The worker starts with the answer and no card asks the user. The answer is no part of what they wrote.
-	assert.Equal(t, greetingTask+"\n\nThe orchestrator answered these for the user, from the user's own words:\nWhich mark should the greeting end with? Answer: Period", begin(t, turns, id).stdin)
+	// The worker starts with the answer and no card asks the user, though the choice is theirs: their words settle it.
+	// The answer is no part of what they wrote.
+	assert.Equal(t, greetingTask+"\n\nThe orchestrator answered these for the user:\nWhich mark should the greeting end with? Answer: Period", begin(t, turns, id).stdin)
 	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
 	assert.NotContains(t, page(started, cookie, "/tasks").body, "The orchestrator answered")
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "<span>question</span> <span>#1</span> <span>orchestrator</span>")
 	assert.Contains(t, log, `<p class="answer">Which mark should the greeting end with? Answer: Period</p>`)
-	assert.Contains(t, log, "<pre>Which mark should the greeting end with?\nEvidence, in your words: End every sentence a program prints with a period")
+	assert.Contains(t, log, "<pre>Which mark should the greeting end with?\nEvidence, in your words: End every sentence a program prints with a period\nWhy: The principle says so.</pre>")
 }
 
-func TestChoiceIsLeftToTheUserUnlessTheirOwnWordsSettleIt(t *testing.T) {
+func TestDetailIsPickedByTheOrchestratorWithItsReasonOnTheLog(t *testing.T) {
+	turns, checks := readers(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repository(t))
+
+	// No words of the user's settle it, but it is not theirs to decide: no card asks them.
+	next(t, checks).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"","why":"A period suits\na plain greeting.","important":false}]}`)
+
+	assert.Equal(t, greetingTask+"\n\nThe orchestrator answered these for the user:\nWhich mark should the greeting end with? Answer: Period", begin(t, turns, id).stdin)
+	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+	log := page(started, cookie, "/log").body
+	assert.Contains(t, log, "<span>question</span> <span>#1</span> <span>orchestrator</span>")
+	assert.Contains(t, log, `<p class="answer">Which mark should the greeting end with? Answer: Period</p>`)
+	assert.Contains(t, log, "<pre>Which mark should the greeting end with?\nWhy: A period suits a plain greeting.</pre>")
+}
+
+func TestChoiceOnlyTheUserMayDecideIsLeftToThemUnlessTheirOwnWordsSettleIt(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		quote string
@@ -2205,7 +2224,7 @@ func TestChoiceIsLeftToTheUserUnlessTheirOwnWordsSettleIt(t *testing.T) {
 			require.Equal(t, http.StatusSeeOther, await(t, stated).status)
 			assign(t, started, cookie, greetingTask, repository(t))
 
-			next(t, checks).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"` + test.quote + `"}]}`)
+			next(t, checks).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"` + test.quote + `","why":"","important":true}]}`)
 
 			waitForCard(t, started, cookie, "Which mark should the greeting end with?\n\nRecommended: Period")
 			assert.NotContains(t, page(started, cookie, "/log").body, "<span>orchestrator</span>")
@@ -2224,8 +2243,8 @@ func TestAnswerTheOrchestratorGaveIsDroppedWhenALaterReadDoesNotGiveIt(t *testin
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	// The first read settles one choice from the principle and leaves the other to the user, whose card asks only that one.
 	next(t, checks).print <- typed(`{"questions":[` +
-		`{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"with a period, never an exclamation mark"},` +
-		`{"question":"Which greetings should change?","options":["All of them","Only the first"],"quote":""}]}`)
+		`{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"with a period, never an exclamation mark","why":"","important":true},` +
+		`{"question":"Which greetings should change?","options":["All of them","Only the first"],"quote":"","why":"","important":true}]}`)
 	asked := waitForCard(t, started, cookie, "<pre>Which greetings should change?\n\nRecommended: All of them</pre>")
 	assert.NotContains(t, page(started, cookie, "/").body, "Which mark should the greeting end with?")
 	assert.Contains(t, page(started, cookie, "/log").body, `<p class="answer">Which mark should the greeting end with? Answer: Period</p>`)
@@ -5464,7 +5483,7 @@ func TestReviewAnswerThatOnlyMentionsAMergeGoesToTheWorker(t *testing.T) {
 // showQuestion has the orchestrator's read of the task ask what it means on a question card, and returns the card's id.
 func showQuestion(t *testing.T, _, reads <-chan turn, started site, cookie, _ string) string {
 	t.Helper()
-	next(t, reads).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":""}]}`)
+	next(t, reads).print <- typed(`{"questions":[{"question":"Which mark should the greeting end with?","options":["Period","Exclamation mark"],"quote":"","why":"","important":true}]}`)
 	return waitForCard(t, started, cookie, "Which mark should the greeting end with?\n\nRecommended: Period")
 }
 

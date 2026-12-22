@@ -250,7 +250,7 @@ What is different for such a task:
 | finishes work that conflicts with what your branch gained meanwhile | leaves the merge open in the worktree and sends the worker back to resolve it, with no card, whether the orchestrator or you accepted it; the resolved work is then tested and judged like any other, except that after your Accept the judge reads only the resolution | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)), or the merge brought in a commit of yours that `origin` does not have |
 | leaves a file uncommitted, part of the ask undone or something extra in | sends the finding back to the worker as its next turn, with no card, even when the judge also calls the work risky | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
 
-Every answer, every merge and every send-back it makes is on the Log page marked `orchestrator`, with the question or the report, its answer, your words it quoted, the files changed and the judge's reason. A decision it cannot write to the log, it does not make. A card it leaves to you says why.
+Every answer, every merge and every send-back it makes is on the Log page marked `orchestrator`, with the question or the report, its answer, your words it quoted or its own reason, the files changed and the judge's reason. A decision it cannot write to the log, it does not make. A card it leaves to you says why.
 
 The judge is a Claude turn with no tools. It reads what you wrote, the task's checklist and the diff, as the bytes that would land, and never the worker's report. All three of its answers must be yes, it must say it is certain, and it must mark each item of the checklist met; a verdict with one missing counts as no. Work with an item not met goes back to the worker with that item named, in the checklist's own words. The diff is another agent's text, so it is handed over between two marker lines made for that turn.
 
@@ -391,18 +391,21 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 
 #### `question`
 
-- When: before the worker of a task from the Tasks page first starts, the task leaves a choice open that your words do not settle.
+- When: before the worker of a task from the Tasks page first starts, the task leaves open a choice that only you may decide, and your words do not settle it: one that changes a decision of yours or what you asked for, cannot be undone, or needs more budget.
 - A Claude turn with no tools reads the task, its repository and your principles.
 - Your answers: one of its options, or your own text.
 - It is added to the task's text under "hq asked:" and "You answered:", which the worker starts from and the judge reads.
-- Once every `question` card of the task is answered, the orchestrator reads the task again, and may ask again.
+- Once you answer it, the orchestrator reads the task again, and may ask the next.
 - The turn lists every choice the task leaves open that changes what gets built, a part of what you asked that would be left out included.
-- Each question is a card of its own, and all of a task's cards come at once. Answer them in any order.
+- A task has one `question` card at a time. The turn lists the choices in the order you should answer them, and the first is asked.
 - The card's text gives the question with the answer the orchestrator recommends, which is the first of its options.
 - An answer is added to the task's text as you give it. If `hq` restarts while some of the cards are open, the task is read again with those answers and only what is still open is asked.
 - The turn is also given the latest 50 commits on the repository's main branch, fetched from `origin` for a repository on GitHub, and its open pull requests. It never asks whether something has already been built. What main holds is built, and it asks only what that leaves open. What an open pull request holds is in progress, and it asks only what that pull request leaves undecided.
 - A choice your own words settle is not asked. The turn must quote those words, from a principle or the task, and `hq` checks the quote as it does for a worker's question.
 - The orchestrator's answer to such a choice is on the Log page, marked `orchestrator`, with your words it quoted. The worker starts with it. It is not added to the task's text, and the judge does not read it.
+- An answer is added to the task's text as you give it. If `hq` restarts while the card is open, the task is read again with the answers so far and only what is still open is asked.
+- A detail, a choice that is not yours to decide, is not asked: the orchestrator picks the answer it recommends. Nor is a choice your own words settle: the turn must quote those words, from a principle or the task, and `hq` checks the quote as it does for a worker's question.
+- The orchestrator's answer to such a choice is on the Log page, marked `orchestrator`, with its reason and any words of yours it quoted. The worker starts with it. It is not added to the task's text, and the judge does not read it.
 - Each read replaces the answers the read before it gave, so the worker is not told an answer your reply has changed.
 - A task that leaves nothing open gets no card.
 - The turn is told to word each question plainly and to say what its answer changes. The recommended answer is on a line of its own under it.
@@ -828,7 +831,9 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - The workers' container reaches Temporal, as its runner must, and Temporal takes commands from anyone who reaches it. So a worker there can still forge where a task stands, an Accept of yours included, or run a command on any machine with a runner. Until Temporal checks who calls it, the narrow mounts keep a worker from `hq`'s files, not from that.
 - A worker can read the token, so it can list your open tasks through `/mcp` and add up to five that wait for your approval.
 - The questions `hq` asked you are in the task's text beside your answers, and the quote check takes that text as your words. So the orchestrator can settle a later choice, or a worker's question, by quoting a question it asked you itself.
-- Nothing limits how many `question` cards one task gets. The turn is told to list only the choices that change what gets built.
+- Nothing limits how many `question` cards one task gets, one after another. Each answer means one more read of the task, which counts against its budget.
+- Whether a choice is yours to decide is the turn's call, and `hq` checks no part of it. A detail it picks reaches the worker and the Log, not the judge, which still holds the work to what you wrote.
+- A choice with no answers to pick from is put to you even when it is a detail.
 - Goals are read only in repositories on `hq`'s own machine. A repository used only by tasks on another machine has none.
 - A change to `goals.md` made outside `hq`, such as a push to GitHub, is read at the next merge in that repository or the next start.
 - A task for a goal whose words then change runs on until it closes. The new words get a task of their own beside it.
