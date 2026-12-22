@@ -2066,6 +2066,7 @@ func TestUnclearTaskFromTheFormIsAskedAboutBeforeItsWorkerStarts(t *testing.T) {
 }
 
 func TestReadIsGivenWhatMainHoldsOnOriginAndTheOpenPullRequests(t *testing.T) {
+	identity(t)
 	_, checks := readers(t)
 	repo := repository(t)
 	bare := origin(t, repo, "git@github.com:acme/greet.git")
