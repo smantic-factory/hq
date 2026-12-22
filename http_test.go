@@ -4308,6 +4308,50 @@ func TestGitHubWebhookRejectsWhatItCannotTrust(t *testing.T) {
 	}
 }
 
+// pullClosed is the body of GitHub's pull_request event for acme/greet's first pull request, with action in it.
+const pullClosed = `{"action":"%s","number":1,"repository":{"full_name":"acme/greet"}}`
+
+func TestPullRequestClosedOnGitHubClosesItsTask(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		state  string
+		closed string
+	}{
+		{"Merged", "MERGED", "<span>Accept</span>"},
+		{"ClosedUnmerged", "CLOSED", "<span>reject</span>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity(t)
+			turns := agents(t)
+			repo := repository(t)
+			bare := origin(t, repo, "git@github.com:acme/greet.git")
+			home := t.TempDir()
+			started := start(t, t.TempDir(), home)
+			cookie := pair(t, started)
+			waiting(t, turns, started, cookie, repo, "acme/greet")
+			states, err := filepath.Glob(filepath.Join(bare, "gh.state.*"))
+			require.NoError(t, err)
+			require.Len(t, states, 1)
+			require.NoError(t, os.WriteFile(states[0], []byte(test.state+" "+pullRequest+"\n"), 0o600))
+
+			assert.Equal(t, http.StatusNoContent, deliver(started, "pull_request", fmt.Sprintf(pullClosed, "closed"), signing(t, home)).status)
+
+			// hq asked GitHub for the pull request's state, closed the task by it and took its card off the Queue.
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, test.closed)
+			}, patience, tick)
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+
+			// Reopened on GitHub, the pull request leaves its task closed.
+			require.NoError(t, os.WriteFile(states[0], []byte("OPEN "+pullRequest+"\n"), 0o600))
+			assert.Equal(t, http.StatusNoContent, deliver(started, "pull_request", fmt.Sprintf(pullClosed, "reopened"), signing(t, home)).status)
+			assert.Contains(t, page(started, cookie, "/tasks").body, test.closed)
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
 // tailnet starts a test tailnet's coordination server and relay. hq joins it through TS_CONTROL_URL.
 func tailnet(t *testing.T) *testcontrol.Server {
 	t.Helper()
