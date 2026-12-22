@@ -308,37 +308,53 @@ type turn struct {
 // hq starts runs of its own to put tasks in order, to summarize a card, to read a task from the form and to write its checklist. Those get no result here.
 func agents(t *testing.T) <-chan turn {
 	t.Helper()
-	turns, _ := fakes(t, false, false, false, false)
+	turns, _ := fakes(t)
 	return turns
 }
 
 // crew is agents for a test about the order of tasks: the runs that only put tasks in order arrive on their own channel.
 func crew(t *testing.T) (<-chan turn, <-chan turn) {
 	t.Helper()
-	return fakes(t, true, false, false, false)
+	return fakes(t, orderAsk)
 }
 
 // scribes is agents for a test about a card's summary: the runs that summarize a card arrive on their own channel.
 func scribes(t *testing.T) (<-chan turn, <-chan turn) {
 	t.Helper()
-	return fakes(t, false, true, false, false)
+	return fakes(t, summaryAsk)
 }
 
 // readers is agents for a test about the orchestrator reading a task from the form: the runs that read one arrive on their own channel.
 // Elsewhere such a run finds the task clear.
 func readers(t *testing.T) (<-chan turn, <-chan turn) {
 	t.Helper()
-	return fakes(t, false, false, true, false)
+	return fakes(t, clarifyAsk)
+}
+
+// advisers is agents for a test about the orchestrator answering a worker's question: the runs that answer one arrive
+// on their own channel. Elsewhere such a run leaves the question to the user.
+func advisers(t *testing.T) (<-chan turn, <-chan turn) {
+	t.Helper()
+	return fakes(t, answerAsk)
 }
 
 // clerks is agents for a test about a task's checklist: the runs that write one arrive on their own channel.
 func clerks(t *testing.T) (<-chan turn, <-chan turn) {
 	t.Helper()
-	return fakes(t, false, false, false, true)
+	return fakes(t, criteriaAsk)
 }
 
-// fakes is agents, with a second channel for the one kind of hq's own runs the caller asks for.
-func fakes(t *testing.T, ordering, summing, reading, listing bool) (<-chan turn, <-chan turn) {
+// The last line of the prompt of each kind of hq's own runs.
+const (
+	orderAsk    = "Give the order of the open tasks.\n"
+	summaryAsk  = "Summarize this card for the user.\n"
+	clarifyAsk  = "Is this task clear enough to start?\n"
+	criteriaAsk = "Write the checklist for this task.\n"
+	answerAsk   = "Answer the worker's question, or leave it to the user.\n"
+)
+
+// fakes is agents, with a second channel for the kinds of hq's own runs the caller asks for, named by their last line.
+func fakes(t *testing.T, kinds ...string) (<-chan turn, <-chan turn) {
 	t.Helper()
 	turns, apart, over := make(chan turn, 16), make(chan turn, 16), make(chan struct{})
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -346,17 +362,18 @@ func fakes(t *testing.T, ordering, summing, reading, listing bool) (<-chan turn,
 		flags, _ := base64.StdEncoding.DecodeString(r.Header.Get("Flags"))
 		print := make(chan string, 1)
 		started := turn{flags: string(flags), dir: r.Header.Get("Dir"), stdin: string(prompt), tokens: r.Header.Get("Tokens"), print: print, gone: r.Context().Done()}
-		ordered, summarized := strings.HasSuffix(started.stdin, "Give the order of the open tasks.\n"), strings.HasSuffix(started.stdin, "Summarize this card for the user.\n")
-		read := strings.HasSuffix(started.stdin, "Is this task clear enough to start?\n")
-		listed := strings.HasSuffix(started.stdin, "Write the checklist for this task.\n")
+		kind := slices.IndexFunc([]string{orderAsk, summaryAsk, clarifyAsk, criteriaAsk, answerAsk}, func(last string) bool {
+			return strings.HasSuffix(started.stdin, last)
+		})
 		switch {
-		case !ordered && !summarized && !read && !listed:
+		case kind < 0:
 			turns <- started
-		case ordered && ordering, summarized && summing, read && reading, listed && listing:
+		case slices.ContainsFunc(kinds, func(last string) bool { return strings.HasSuffix(started.stdin, last) }):
 			apart <- started
 		default:
-			// A test that is not about the order has the orchestrator hold nothing back, so tasks run side by side.
-			_, _ = io.WriteString(w, typed(`{"reply":"","tasks":[],"order":[],"held":[],"principle":false}`))
+			// A run the test does not ask for holds no task back, so tasks run side by side, and leaves every question
+			// to the user.
+			_, _ = io.WriteString(w, typed(`{"reply":"","tasks":[],"order":[],"held":[],"principle":false,"why":"Only you can say."}`))
 			return
 		}
 		select {
@@ -3182,7 +3199,7 @@ func TestMergeNeverReplacesAFileTheUserKeepsOutOfGit(t *testing.T) {
 }
 
 func TestOrchestratorAnswersAWorkersQuestionFromAPrinciple(t *testing.T) {
-	turns := agents(t)
+	turns, answers := advisers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	stated := say(started, cookie, uuid.New().String(), periodRule)
@@ -3192,14 +3209,14 @@ func TestOrchestratorAnswersAWorkersQuestionFromAPrinciple(t *testing.T) {
 
 	begin(t, turns, id).print <- typed(greetingAsk)
 
-	asked := next(t, turns)
+	asked := next(t, answers)
 	assert.Contains(t, asked.flags, "--model\nclaude-fable-5-2\n")
 	for _, flag := range []string{"-p\n", "--safe-mode\n", "--tools\n\n", "--no-session-persistence\n", "--strict-mcp-config\n", "--system-prompt\n"} {
 		assert.Contains(t, asked.flags, flag)
 	}
 	assert.NotContains(t, asked.flags, "--resume")
 	assert.Equal(t, "Principles the user has stated:\n- "+periodRule+"\n\nWhat the user wrote:\n"+greetingTask+
-		"\n\nQuestions already answered for this task, oldest first:\n\nThe worker's question:\nWhich mark should the greeting end with?\n\nOptions:\n- Exclamation mark\n- Period\n", asked.stdin)
+		"\n\nQuestions already answered for this task, oldest first:\n\nThe worker's question:\nWhich mark should the greeting end with?\n\nOptions:\n- Exclamation mark\n- Period\n\n"+answerAsk, asked.stdin)
 	// The quote may break its lines differently from the user's message; it is still their words.
 	asked.print <- typed(`{"answer":"Period","quote":"End every sentence a program prints\nwith a period","why":"The principle names the period."}`)
 
@@ -3211,11 +3228,11 @@ func TestOrchestratorAnswersAWorkersQuestionFromAPrinciple(t *testing.T) {
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "<span>decision</span> <span>#1</span> <span>orchestrator</span>")
 	assert.Contains(t, log, `<p class="answer">Period</p>`)
-	assert.Contains(t, log, "Which mark should the greeting end with?\n\nEvidence, in your words: End every sentence a program prints with a period\nThe principle names the period.")
+	assert.Contains(t, log, "Which mark should the greeting end with?\n\nEvidence, in your words: End every sentence a program prints with a period\nWhy: The principle names the period.")
 }
 
 func TestOrchestratorAnswersAWorkersQuestionFromTheDocumentOfPrinciples(t *testing.T) {
-	turns := agents(t)
+	turns, answers := advisers(t)
 	store := t.TempDir()
 	started := start(t, store, t.TempDir())
 	cookie := pair(t, started)
@@ -3226,7 +3243,7 @@ func TestOrchestratorAnswersAWorkersQuestionFromTheDocumentOfPrinciples(t *testi
 
 	begin(t, turns, id).print <- typed(greetingAsk)
 
-	asked := next(t, turns)
+	asked := next(t, answers)
 	assert.True(t, strings.HasPrefix(asked.stdin, "Principles the user has stated:\n"+document+"\n\nWhat the user wrote:\n"))
 	// The quote runs across the line break in the document.
 	asked.print <- typed(`{"answer":"Period","quote":"with a period, never an exclamation mark","why":"The principle names the period."}`)
@@ -3237,7 +3254,45 @@ func TestOrchestratorAnswersAWorkersQuestionFromTheDocumentOfPrinciples(t *testi
 	assert.Contains(t, page(started, cookie, "/log").body, "<span>decision</span> <span>#1</span> <span>orchestrator</span>")
 }
 
-func TestQuestionTheOrchestratorCannotSettleGoesToTheUser(t *testing.T) {
+func TestOrchestratorAnswersAWorkersQuestionTheUserNeedNotDecide(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		principle bool
+		quote     string
+	}{
+		{"NoPrincipleOnFile", false, ""},
+		{"NoQuote", true, ""},
+		// Words that are not the user's are not logged as theirs.
+		{"QuoteTheUserNeverWrote", true, "The user always wants a period at the end"},
+		{"QuoteFromTheWorkersQuestion", true, "Which mark should the greeting end with?"},
+		{"QuoteOfOneWord", true, "a period"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns, answers := advisers(t)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			if test.principle {
+				stated := say(started, cookie, uuid.New().String(), periodRule)
+				next(t, turns).print <- typed(`{"reply":"Kept as a principle.","tasks":[],"order":[],"principle":true}`)
+				require.Equal(t, http.StatusSeeOther, await(t, stated).status)
+			}
+			id := assign(t, started, cookie, greetingTask, repository(t))
+			begin(t, turns, id).print <- typed(greetingAsk)
+
+			next(t, answers).print <- typed(`{"answer":"Period","quote":"` + test.quote + `","why":"A period suits\na plain greeting."}`)
+
+			again := next(t, turns)
+			assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+			assert.Equal(t, "Period", again.stdin)
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			log := page(started, cookie, "/log").body
+			assert.Contains(t, log, "<span>decision</span> <span>#1</span> <span>orchestrator</span>")
+			assert.Contains(t, log, "<pre>Which mark should the greeting end with?\n\nWhy: A period suits a plain greeting.</pre>")
+		})
+	}
+}
+
+func TestQuestionTheOrchestratorLeavesGoesToTheUser(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		answer string
@@ -3246,17 +3301,11 @@ func TestQuestionTheOrchestratorCannotSettleGoesToTheUser(t *testing.T) {
 		{"NoAnswer", `{"answer":"","quote":"End every sentence a program prints with a period","why":"The greeting may not be a sentence."}`,
 			"The orchestrator left this to you: The greeting may not be a sentence."},
 		{"AnswerTheWorkerDidNotOffer", `{"answer":"Question mark","quote":"End every sentence a program prints with a period","why":""}`,
-			"The orchestrator left this to you: it chose &#34;Question mark&#34; and quoted &#34;End every sentence a program prints with a period&#34;, which is not an option"},
-		{"QuoteTheUserNeverWrote", `{"answer":"Period","quote":"The user always wants a period at the end","why":""}`,
-			"The orchestrator left this to you: it chose &#34;Period&#34; and quoted &#34;The user always wants a period at the end&#34;, which is not an option"},
-		{"QuoteFromTheWorkersQuestion", `{"answer":"Period","quote":"Which mark should the greeting end with?","why":""}`,
-			"The orchestrator left this to you: it chose &#34;Period&#34; and quoted &#34;Which mark should the greeting end with?&#34;, which is not an option"},
-		{"QuoteOfOneWord", `{"answer":"Period","quote":"a period","why":""}`,
-			"The orchestrator left this to you: it chose &#34;Period&#34; and quoted &#34;a period&#34;, which is not an option"},
+			"The orchestrator left this to you: it chose &#34;Question mark&#34;, which is not one of the worker&#39;s options"},
 		{"NoResult", "", "The orchestrator left this to you: claude: exit status 22"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			turns := agents(t)
+			turns, answers := advisers(t)
 			started := start(t, t.TempDir(), t.TempDir())
 			cookie := pair(t, started)
 			stated := say(started, cookie, uuid.New().String(), periodRule)
@@ -3264,7 +3313,7 @@ func TestQuestionTheOrchestratorCannotSettleGoesToTheUser(t *testing.T) {
 			require.Equal(t, http.StatusSeeOther, await(t, stated).status)
 			id := assign(t, started, cookie, greetingTask, repository(t))
 			begin(t, turns, id).print <- typed(greetingAsk)
-			asked := next(t, turns)
+			asked := next(t, answers)
 
 			if test.answer == "" {
 				asked.print <- ""
@@ -3284,7 +3333,7 @@ func TestQuestionTheOrchestratorCannotSettleGoesToTheUser(t *testing.T) {
 }
 
 func TestOrchestratorAnswersFromWhatTheUserWroteForTheTask(t *testing.T) {
-	turns := agents(t)
+	turns, answers := advisers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	stated := say(started, cookie, uuid.New().String(), "Never add a dependency for a few lines of code.")
@@ -3293,16 +3342,16 @@ func TestOrchestratorAnswersFromWhatTheUserWroteForTheTask(t *testing.T) {
 	id := assign(t, started, cookie, "End the greeting with a period, not an exclamation mark", repository(t))
 	begin(t, turns, id).print <- typed(greetingAsk)
 
-	next(t, turns).print <- typed(`{"answer":"Period","quote":"End the greeting with a period","why":"The task names the mark."}`)
+	next(t, answers).print <- typed(`{"answer":"Period","quote":"End the greeting with a period","why":"The task names the mark."}`)
 
 	again := next(t, turns)
 	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
 	assert.Equal(t, "Period", again.stdin)
-	assert.Contains(t, page(started, cookie, "/log").body, "Evidence, in your words: End the greeting with a period\nThe task names the mark.")
+	assert.Contains(t, page(started, cookie, "/log").body, "Evidence, in your words: End the greeting with a period\nWhy: The task names the mark.")
 }
 
 func TestOrchestratorsOwnWordingOfATaskIsNotTheUsersWords(t *testing.T) {
-	turns := agents(t)
+	turns, answers := advisers(t)
 	repo, bare := hub(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
@@ -3323,22 +3372,23 @@ func TestOrchestratorsOwnWordingOfATaskIsNotTheUsersWords(t *testing.T) {
 	worker := next(t, turns)
 	assert.Equal(t, "End the greeting with an exclamation mark", worker.stdin)
 
-	// A quote of the orchestrator's wording is refused: the user never wrote "exclamation mark" for this task.
+	// A quote of the orchestrator's wording is not logged as the user's: they never wrote "exclamation mark" for this task.
 	worker.print <- typed(greetingAsk)
-	asked := next(t, turns)
+	asked := next(t, answers)
 	assert.Contains(t, asked.stdin, "\n\nWhat the user wrote:\nAlso end the greeting with punctuation\n\nThe task the orchestrator made from it:\nEnd the greeting with an exclamation mark\n\nQuestions already answered for this task, oldest first:\n\nThe worker's question:\n")
 	asked.print <- typed(`{"answer":"Exclamation mark","quote":"End the greeting with an exclamation mark","why":"The task names the mark."}`)
-	question := waitForCard(t, started, cookie, "The orchestrator left this to you: it chose &#34;Exclamation mark&#34; and quoted &#34;End the greeting with an exclamation mark&#34;")
+	finishing := next(t, turns)
+	assert.Equal(t, "Exclamation mark", finishing.stdin)
+	log := page(started, cookie, "/log").body
+	assert.Contains(t, log, "<pre>Which mark should the greeting end with?\n\nWhy: The task names the mark.</pre>")
 
 	// The judge is shown the user's message beside that wording, so it can tell when the task asks for more than they did.
-	// The user's answer to the question is their own words too.
-	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {question}, "q0": {"Period"}}).status)
-	finishing := next(t, turns)
+	// The orchestrator's answer is not the user's words, and the judge is not shown it.
 	commit(t, finishing.dir, "greet.go", greetingCode)
 	finishing.print <- typed(greetingDone)
 	judge := next(t, turns)
-	assert.True(t, strings.HasPrefix(judge.stdin, "What the user wrote:\nAlso end the greeting with punctuation\n\nYour answer to the worker's question:\nPeriod\n\n"+
-		"The task the orchestrator made from it:\nEnd the greeting with an exclamation mark\n\nYour answer to the worker's question:\nPeriod\n\nThe diff, between two lines that read "))
+	assert.True(t, strings.HasPrefix(judge.stdin, "What the user wrote:\nAlso end the greeting with punctuation\n\n"+
+		"The task the orchestrator made from it:\nEnd the greeting with an exclamation mark\n\nThe diff, between two lines that read "))
 	assert.Contains(t, judge.stdin, "\ndiff --git a/greet.go b/greet.go\n")
 	judge.print <- typed(passed)
 	require.Eventually(t, func() bool { return strings.Contains(calls(t, bare), "pr merge ") }, patience, tick)
@@ -3413,7 +3463,7 @@ func TestTaskWhoseMessageIsGoneIsNotMergedWithoutTheUser(t *testing.T) {
 
 func TestOrchestratorKeepsAnsweringAndIsShownWhatWasAnsweredBefore(t *testing.T) {
 	const answer = `{"answer":"Period","quote":"End every sentence a program prints with a period","why":"The principle names the period."}`
-	turns := agents(t)
+	turns, answers := advisers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	stated := say(started, cookie, uuid.New().String(), periodRule)
@@ -3421,30 +3471,31 @@ func TestOrchestratorKeepsAnsweringAndIsShownWhatWasAnsweredBefore(t *testing.T)
 	require.Equal(t, http.StatusSeeOther, await(t, stated).status)
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	begin(t, turns, id).print <- typed(greetingAsk)
-	next(t, turns).print <- typed(answer)
+	next(t, answers).print <- typed(answer)
 	next(t, turns).print <- typed(greetingAsk)
-	next(t, turns).print <- typed(answer)
+	next(t, answers).print <- typed(answer)
 	next(t, turns).print <- typed(greetingAsk)
-	next(t, turns).print <- typed(answer)
+	next(t, answers).print <- typed(answer)
 	next(t, turns).print <- typed(greetingAsk)
-	next(t, turns).print <- typed(answer)
+	next(t, answers).print <- typed(answer)
 
 	next(t, turns).print <- typed(greetingAsk)
 
 	// No count stops it. What stops it is its own reading of what it has already answered, which it is shown each time.
-	fifth := next(t, turns)
+	fifth := next(t, answers)
 	assert.Contains(t, fifth.flags, "--safe-mode\n")
-	assert.Equal(t, 4, strings.Count(fifth.stdin, "- Answered by the orchestrator: Period. The worker had asked: Which mark should the greeting end with? Evidence, in your words: End every sentence a program prints with a period The principle names the period.\n"))
+	assert.Equal(t, 4, strings.Count(fifth.stdin, "- Answered by the orchestrator: Period. The worker had asked: Which mark should the greeting end with? Evidence, in your words: End every sentence a program prints with a period Why: The principle names the period.\n"))
 	assert.Contains(t, fifth.stdin, "\n\nQuestions already answered for this task, oldest first:\n- Answered by the orchestrator: Period.")
 	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
 }
 
 func TestOrchestratorIsShownTheUsersOwnEarlierAnswer(t *testing.T) {
-	turns := agents(t)
+	turns, answers := advisers(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
 	id := assign(t, started, cookie, greetingTask, repository(t))
 	begin(t, turns, id).print <- typed(greetingAsk)
+	next(t, answers).print <- typed(`{"answer":"","quote":"","why":"Only you can say."}`)
 	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
 	again := next(t, turns)
@@ -3454,10 +3505,11 @@ func TestOrchestratorIsShownTheUsersOwnEarlierAnswer(t *testing.T) {
 
 	again.print <- typed(greetingAsk)
 
-	assert.Contains(t, next(t, turns).stdin, "- Answered by the user: Period. The worker had asked: Which mark should the greeting end with?\n\nThe worker's question:\n")
+	assert.Contains(t, next(t, answers).stdin, "- Answered by the user: Period. The worker had asked: Which mark should the greeting end with? "+
+		"The orchestrator left this to you: Only you can say.\n\nThe worker's question:\n")
 	// What was answered for one task is not shown for another.
 	begin(t, turns, assign(t, started, cookie, "Sign the farewell", repository(t))).print <- typed(greetingAsk)
-	assert.Contains(t, next(t, turns).stdin, "\n\nQuestions already answered for this task, oldest first:\n\nThe worker's question:\n")
+	assert.Contains(t, next(t, answers).stdin, "\n\nQuestions already answered for this task, oldest first:\n\nThe worker's question:\n")
 }
 
 func TestWorkItsWorkerCanPutRightGoesBackToIt(t *testing.T) {
@@ -3754,7 +3806,7 @@ func TestDecisionThatCannotBeLoggedIsNotMadeForTheUser(t *testing.T) {
 		{"SendBack", greetingDone, `{"meets":false,"nothing_extra":true,"low_risk":true,"certain":true,"why":"greet.go leaves the greeting bare."}`, "Not merged. The judge: greet.go leaves the greeting bare."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			turns := agents(t)
+			turns, answers := advisers(t)
 			repo, _ := hub(t)
 			started := start(t, t.TempDir(), t.TempDir())
 			cookie := pair(t, started)
@@ -3765,7 +3817,12 @@ func TestDecisionThatCannotBeLoggedIsNotMadeForTheUser(t *testing.T) {
 			worker := begin(t, turns, id)
 			commit(t, worker.dir, "greet.go", greetingCode)
 			worker.print <- typed(test.result)
-			deciding := next(t, turns)
+			// A worker's question is settled by the run that answers it, finished work by the judge.
+			from := turns
+			if test.result == greetingAsk {
+				from = answers
+			}
+			deciding := next(t, from)
 			log := filepath.Join(started.store, "asks")
 			require.NoError(t, os.Chmod(log, 0o500))
 			t.Cleanup(func() { _ = os.Chmod(log, 0o700) })
@@ -4915,7 +4972,7 @@ func TestFreshSessionThatCouldNotStartLeavesTheCostOfTheSessionAsItWas(t *testin
 
 func TestMovedTaskKeepsItsBudget(t *testing.T) {
 	// The orchestrator's reads and its summaries of cards come, in turn, on the second channel.
-	turns, apart := fakes(t, false, true, true, false)
+	turns, apart := fakes(t, summaryAsk, clarifyAsk)
 	repo, other := repository(t), repository(t)
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
@@ -5316,7 +5373,11 @@ func TestCardClosesItsTaskWithNoWorkerTurnAndNoChecklist(t *testing.T) {
 		{"ReviewTyped", false, showReview, url.Values{"q0other": {"Cancel the task, it works now"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			turns, apart := fakes(t, false, false, test.read, true)
+			kinds := []string{criteriaAsk}
+			if test.read {
+				kinds = append(kinds, clarifyAsk)
+			}
+			turns, apart := fakes(t, kinds...)
 			started := start(t, t.TempDir(), t.TempDir())
 			cookie := pair(t, started)
 			id := assign(t, started, cookie, greetingTask, repository(t))
