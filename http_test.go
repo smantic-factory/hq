@@ -154,7 +154,7 @@ func TestLogEntryLeadsWithTheStartOfWhatWasAsked(t *testing.T) {
 	assert.Contains(t, log, "<summary>")
 	assert.Contains(t, log, `<p class="answer">Yes, staging only.</p>`)
 	assert.Contains(t, log, `<p class="about">`+asked[:80]+`</p>`)
-	assert.Contains(t, log, "<pre>"+asked+"</pre>")
+	assert.Contains(t, log, "<pre>"+asked+"\n\nThe orchestrator left this to you: Only you can say.</pre>")
 	next(t, turns)
 }
 

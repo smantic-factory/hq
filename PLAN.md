@@ -214,6 +214,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 - Asked which goal `hq` should work toward first on its own, he chose his words of 2026-12-13, "it should not give up after three tries". `goals.md` holds it.
 - On the task to fix `hq`'s process after three send-backs in a row, he chose "Wait for the process fix, then retry": the work waits for that task to merge. "Send it to me if it doesn't work still after a process fix task": work sent back again after it comes to him, with no second fix. A fix task that is itself sent back three times in a row comes to him: "Send it to me".
 - "I don't understand any of the cards on the hq page". Each card says on its own which task it is, by number, what it asks, and what each answer does, with the task's text folded to one line under its heading.
+- Asked whether the orchestrator should pick details for him and ask only important decisions, he chose "Pick details, ask me what matters": "It answers start-up questions itself, with its reason on the Log. Only decisions that change yours, can't be undone or need more budget reach you, one at a time." This overrules his 2026-11-30 choices that every choice his words do not settle is put to him and that all of a task's cards come at once. It narrows his 2026-11-16 "It should never assume" for start-up details: a choice that changes what he asked for still reaches him.
 - "Keep the Queue from going stale": at each daily review, a proposal that has waited more than three days is checked against the branch and the tasks closed since it was made, and has its numbers refreshed if its problem still happens or is withdrawn if it is fixed; each open task is checked against the decisions under "Decided by Tyler" made since it was added. Asked how several contradicted tasks should be put to him, he chose "One card per contradicted task". Asked what happens to a task's waiting questions meanwhile, he chose "Hide them until I answer the close card". Asked about a proposal the review cannot settle, he chose "Keep it and mark it as not verified".
 
 2026-12-22:
@@ -292,7 +293,7 @@ One line for each piece. A new piece is a new line at the end.
 - The chat and a worker's question card are shown what each directory holds, from the first lines of its README or CLAUDE.md, and a task filed in the wrong one moves on his tap to the other, with his answers kept, to wait for his Approve there
 - A scratch directory, `.hq-scratch`, in each worktree for a worker's temporary files, named by `TMPDIR` and ignored by git, so work it did under `/tmp`, which auto mode blocked as outside its directory, raises no card
 - A principle edited on the Principles page is stored with plain line endings. A browser sends a text box's line breaks as CRLF, which `hq` used to write into the file
-- Every choice a task leaves open asked on a `question` card of its own before its worker starts, all of a task's cards at once, each with a recommended answer; a choice his own words settle answered by the orchestrator, logged with the quote and told to the worker
+- Every choice a task leaves open that only he may decide asked on a `question` card before its worker starts, one at a time, each with a recommended answer; a detail, or a choice his own words settle, answered by the orchestrator, logged with its reason and any quote and told to the worker
 - `.golangci.yml`, the lint rules of his older repositories, and the code brought to pass them: `step`, `serve` and the other functions over the size limits split into named parts, no line over 120 columns outside the tests, and no error check inside an `if`
 - A workflow, `lint.yml`, that runs `golangci-lint` on each pull request and each push to `main`, with the version the image has
 - An MCP server at `POST /mcp`, behind the token, with two tools: `list_tasks`, the open tasks and the folders a new task can name, and `add_task`, which adds a task that waits for his approval
@@ -310,6 +311,7 @@ One line for each piece. A new piece is a new line at the end.
 - Each card on the Queue page and in `hq-tui` headed by its task's number, with the task's text folded to one line, a heading for its kind that says what typed words do, and a line under each answer saying what it does; the Log shows and searches the number, and the Tasks page links each task's pull request
 - Each review checks every proposal that has waited more than three days against the commits on its branch and the tasks closed since, and refreshes its counts, withdraws it, or marks it as not verified; and checks each open task against the decisions in its repository's `PLAN.md` made since it was added, with one `close` card per task a decision goes against, which hides that task's other cards until he answers
 - A task whose pull request is merged on GitHub without `hq` closes as `Accept`, and one whose pull request is closed there unmerged closes as `reject`, its cards off the Queue: the webhook's `pull_request` event has `hq` ask GitHub for the state of each open task's pull request in that repository, and `hq` asks the same of every open task at each start and every hour
+- A worker's question answered by the orchestrator with one of the worker's options and its reason, unless only he may decide it, with no principle on file needed; words it gives as his are logged as his only when `hq` finds them
 
 ### Tests
 
@@ -465,6 +467,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **goals.md** is built: `hq` reads it when it starts and after each merge in the repository, adds a task for each goal not met, and runs a goal's check where workers run, without the token. A goal with no check is met once its task merges, and the judge holds that task's work to the goal's words. Work that changes the file merges only on his Accept. Left: a goal worked until its check passes on ripper.
 - **No give-up after three send-backs** is built: work `hq` would send back a fourth time in a row waits, with no card, on one task the orchestrator writes to fix `hq`'s process, then goes back to its worker once that task merges. Sent back again after that, or with no task made, it is his card. The fix task is marked by the cause its work was sent back for, and is judged against his words for that work.
 - **Budgets** are built: the orchestrator gives each task a budget in points when it reads it, and when it adds one in the chat or to unblock work, from the points the closed tasks in its repository used. A worker run's cap is the lesser of what is left of the budget and of the share, the orchestrator's turns for a task count against its budget, and a goal's tasks share one. A task that has used its budget stops on a `failure` card that asks him for more, recommending as many points again. Left: a task held to its budget on ripper.
+- **Only important decisions** is built for a task's start-up questions: the orchestrator answers a detail itself, with its reason on the Log, and puts to him one at a time only a choice that changes a decision of his or what he asked for, cannot be undone or needs more budget. A worker's question is answered the same way: the orchestrator picks one of the worker's options with its reason, unless only he may decide it.
 
 ### Smaller pieces
 
@@ -561,7 +564,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The workers' container gets a Claude sign-in of its own rather than sharing `hq`'s, so nothing a worker writes reaches the settings `hq`'s own turns read.
 - "Token user" in his words on the MCP server is read as him on a paired device, since in `hq` the token is what agents hold.
 - "Rate limited" is read as: at most five tasks from agents wait for his approval at once, over `/mcp` and `/tasks` alike. Reading tasks has no limit.
-- An answer on a `question` card joins the task's text as he gives it, in the order he answers. The task is read again only once all its cards are answered.
+- An answer on a `question` card joins the task's text as he gives it, in the order he answers. The task is read again after each answer.
 - An answer the orchestrator gives when it reads a task goes to the worker and the Log page, and not to the judge or the checklist, as with a worker's question it answers.
 - Only a task the orchestrator reads before its worker starts has its choices listed: one from the Tasks page, one the review proposed, and one an agent added, once he approves it. A task the chat adds is still asked about in the chat's reply, as he decided on 2026-11-16.
 - A read that settles nothing removes the log entry of the read before it, so the Log page shows only the answers the worker is told.
@@ -584,6 +587,8 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - A proposal the review does not name in its answer is kept and marked as not verified, as one it says it cannot settle.
 - The checks of waiting proposals and open tasks run within the daily review, so on a day with no task closed they do not run.
 - A refreshed proposal keeps the time it was first made, so it is checked again at each review until he answers it.
+- A choice that would change what he asked for counts as changing a decision of his, so it reaches him. One at a time is per task: two tasks can each have a `question` card up.
+- His "Pick details, ask me what matters" covers a worker's questions too, since the card asked whether the orchestrator should ask him only important decisions.
 
 ## Risks
 
