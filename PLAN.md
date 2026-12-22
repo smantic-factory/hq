@@ -306,6 +306,7 @@ One line for each piece. A new piece is a new line at the end.
 - His Accept holds across a conflict send-back: when the worker's commits since touch only the files hq named as conflicting, the judge reads that resolution alone, from git's merge with the conflicts marked, and work that keeps both sides and adds nothing merges once its checks pass, with no new card. Any other file changed, or a judge that is not certain or calls it risky, brings the review card back
 - Each card on the Queue page and in `hq-tui` headed by its task's number, with the task's text folded to one line, a heading for its kind that says what typed words do, and a line under each answer saying what it does; the Log shows and searches the number, and the Tasks page links each task's pull request
 - Each review checks every proposal that has waited more than three days against the commits on its branch and the tasks closed since, and refreshes its counts, withdraws it, or marks it as not verified; and checks each open task against the decisions in its repository's `PLAN.md` made since it was added, with one `close` card per task a decision goes against, which hides that task's other cards until he answers
+- A worker's question answered by the orchestrator with one of the worker's options and its reason, unless only he may decide it, with no principle on file needed; words it gives as his are logged as his only when `hq` finds them
 
 ### Tests
 
@@ -461,7 +462,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **goals.md** is built: `hq` reads it when it starts and after each merge in the repository, adds a task for each goal not met, and runs a goal's check where workers run, without the token. A goal with no check is met once its task merges, and the judge holds that task's work to the goal's words. Work that changes the file merges only on his Accept. Left: a goal worked until its check passes on ripper.
 - **No give-up after three send-backs** is built: work `hq` would send back a fourth time in a row waits, with no card, on one task the orchestrator writes to fix `hq`'s process, then goes back to its worker once that task merges. Sent back again after that, or with no task made, it is his card. The fix task is marked by the cause its work was sent back for, and is judged against his words for that work.
 - **Budgets** are built: the orchestrator gives each task a budget in points when it reads it, and when it adds one in the chat or to unblock work, from the points the closed tasks in its repository used. A worker run's cap is the lesser of what is left of the budget and of the share, the orchestrator's turns for a task count against its budget, and a goal's tasks share one. A task that has used its budget stops on a `failure` card that asks him for more, recommending as many points again. Left: a task held to its budget on ripper.
-- **Only important decisions** is built for a task's start-up questions: the orchestrator answers a detail itself, with its reason on the Log, and puts to him one at a time only a choice that changes a decision of his or what he asked for, cannot be undone or needs more budget. A worker's question is still answered only from his words; that is next.
+- **Only important decisions** is built for a task's start-up questions: the orchestrator answers a detail itself, with its reason on the Log, and puts to him one at a time only a choice that changes a decision of his or what he asked for, cannot be undone or needs more budget. A worker's question is answered the same way: the orchestrator picks one of the worker's options with its reason, unless only he may decide it.
 
 ### Smaller pieces
 
@@ -582,6 +583,7 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The checks of waiting proposals and open tasks run within the daily review, so on a day with no task closed they do not run.
 - A refreshed proposal keeps the time it was first made, so it is checked again at each review until he answers it.
 - A choice that would change what he asked for counts as changing a decision of his, so it reaches him. One at a time is per task: two tasks can each have a `question` card up.
+- His "Pick details, ask me what matters" covers a worker's questions too, since the card asked whether the orchestrator should ask him only important decisions.
 
 ## Risks
 
