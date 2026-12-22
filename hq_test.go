@@ -2339,7 +2339,12 @@ func TestWorkIsMergedAfterTheRepositoryMovedOn(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
 	}, patience, tick)
-	assert.Contains(t, calls(t, bare), "pr merge hq/"+id+" ")
+	// GitHub merges without the merge drivers in .gitattributes, so from the first pass the pull request holds hq's merge
+	// of the moved branch, and its checks and the merge are on that commit.
+	tip := pushedMerge(t, bare, id)
+	asked := calls(t, bare)
+	assert.Contains(t, asked, "run list --commit "+tip+" --json databaseId --jq .[].databaseId --repo acme/greet\n")
+	assert.Contains(t, asked, "pr merge hq/"+id+" --merge --match-head-commit "+tip+" --repo acme/greet\n")
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "greet.go | 3 ")
 	assert.NotContains(t, log, "notes.txt")

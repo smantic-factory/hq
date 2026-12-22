@@ -2701,7 +2701,7 @@ func (j *job) land(ctx context.Context, asked entry) (position, error) {
 	// Note is why the orchestrator or the merge stopped short.
 	for number := 1; ; number++ {
 		merging.moved, j.at.Cause = false, ""
-		j.at.Note = merging.pass(ctx, number)
+		j.at.Note = merging.pass(ctx)
 		// Another merge that landed while this work was checked is no fault of the work's: it is checked again on top of it.
 		if !merging.moved || number == unattended {
 			break
@@ -2770,8 +2770,8 @@ type merge struct {
 }
 
 // pass checks the work once against the repository's branch as it is now, and lands it. It returns why the work did
-// not land, or nothing when it has. number counts the passes made for this acceptance.
-func (m *merge) pass(ctx context.Context, number int) string {
+// not land, or nothing when it has.
+func (m *merge) pass(ctx context.Context) string {
 	// A step given out again after its merge finds the work on GitHub's branch already. Merging it again would find
 	// nothing.
 	if m.hosted != "" && strings.HasPrefix(m.pull(ctx), "MERGED ") {
@@ -2792,16 +2792,12 @@ func (m *merge) pass(ctx context.Context, number int) string {
 			return note
 		}
 	}
-	// What the pull request holds is the worker's commit, which its checks run on. Once the branch has moved, it is hq's
-	// merge of it, so the checks run on what would land.
-	pushed := m.before
-	if number > 1 {
-		pushed = m.tip
-	}
 	// GitHub merges only by a method the repository allows: a merge commit first, then a squash, then a rebase.
 	var method string
 	if m.hosted != "" {
-		note = m.checks(ctx, pushed)
+		// Once the branch has moved past the work, the pull request holds hq's merge of it: GitHub merges without the
+		// merge drivers in .gitattributes, and runs no checks on a pull request it finds conflicting.
+		note = m.checks(ctx, m.tip)
 		if note != "" {
 			return note
 		}
@@ -2827,7 +2823,7 @@ func (m *merge) pass(ctx context.Context, number int) string {
 	// never cut off by a cancel.
 	printed, err := m.gh(
 		context.WithoutCancel(ctx), gitTimeout, "",
-		"pr", "merge", "hq/"+m.task.ID, method, "--match-head-commit", pushed,
+		"pr", "merge", "hq/"+m.task.ID, method, "--match-head-commit", m.tip,
 	)
 	if err != nil && !strings.HasPrefix(m.pull(ctx), "MERGED ") {
 		if m.at.By == orchestrator {
