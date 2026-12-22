@@ -474,6 +474,7 @@ document.getElementById('notify').onclick = async () => {
 {{define "chat"}}{{template "head" "Chat"}}
 <main>
 {{with .Last}}<form method="post" action="/chat"><button name="clear" value="{{.}}" class="quiet">Clear the conversation</button></form>{{end}}
+<div id="exchanges" data-live>
 {{range .Exchanges}}
 <article>
   <p class="answer">{{.Subject}}</p>
@@ -482,6 +483,7 @@ document.getElementById('notify').onclick = async () => {
 {{else}}
 <p class="empty">No messages yet.</p>
 {{end}}
+</div>
 <form method="post" action="/chat">
   <input type="hidden" name="id" value="{{.Fresh}}">
   <textarea name="message" required aria-label="Message to the orchestrator" placeholder="Tell the orchestrator what you need"></textarea>
