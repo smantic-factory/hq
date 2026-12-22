@@ -66,10 +66,10 @@ Many tasks run side by side in this repository, and nearly all of them edit thes
 ## Before a commit
 
 ```sh
-go vet ./... && go test -race ./... && golangci-lint run ./... && .github/scripts/check-comments
+.github/scripts/ci
 ```
 
-Use `golangci-lint` with the standard config in `.golangci.yml`. CI runs the same, plus `deadcode -test ./...`, which must print nothing. Commit titles start with `hq: `.
+It runs `go vet`, `go test -race`, `golangci-lint` with the standard config in `.golangci.yml`, `.github/scripts/check-comments` and `deadcode -test ./...`, which must print nothing. CI and `hq` run the same script. Commit titles start with `hq: `.
 
 ## Running it
 

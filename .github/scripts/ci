@@ -1,0 +1,21 @@
+#!/bin/sh
+# ci [step...]: runs CI's checks, the steps named or all of them: vet, test, lint, comments, deadcode.
+# lint.yml, image.yml and hq each run it, so a worker's commit is checked as CI checks it.
+set -eu
+exec 2>&1
+cd "$(dirname "$0")/../.."
+[ $# -gt 0 ] || set -- vet test lint comments deadcode
+for step in "$@"; do
+	echo "== $step"
+	case "$step" in
+	vet) go vet ./... ;;
+	test) go test -race ./... ;;
+	lint) golangci-lint run ./... ;;
+	comments) .github/scripts/check-comments ;;
+	deadcode)
+		dead=$(go run golang.org/x/tools/cmd/deadcode@v0.54.0 -test ./...)
+		[ -z "$dead" ] || { echo "$dead"; exit 1; }
+		;;
+	*) echo "ci: no step named $step" >&2; exit 2 ;;
+	esac
+done
