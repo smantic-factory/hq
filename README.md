@@ -339,15 +339,18 @@ A worker's question links its task's pull request too, while that pull request i
 
 Finished work can wait on a card while other work merges into your branch. A GitHub webhook tells `hq` each time a branch moves, so work that now conflicts goes back to its worker at once, not at your Accept.
 
-1. On GitHub, open the repository's Settings, then Webhooks, and add one. The payload URL is `hq`'s address with `/github` after it, such as `https://hq.example.ts.net/github`. The content type is `application/json`. The secret is what `~/.hq/github` holds. Pick "Just the push event".
+1. On GitHub, open the repository's Settings, then Webhooks, and add one. The payload URL is `hq`'s address with `/github` after it, such as `https://hq.example.ts.net/github`. The content type is `application/json`. The secret is what `~/.hq/github` holds. Pick "Let me select individual events", then "Pushes" and "Pull requests".
 2. GitHub must reach that address from the internet, for example through Tailscale Funnel or a proxy. Let only `POST /github` through: it is the one address that needs no pairing.
 
 On each push to a branch, `hq` looks at every task on that repository whose finished work waits on a `review` card and whose pull request goes into that branch. For each one it fetches `origin` and the worker's commit, and merges the branch into the work in the repository, with no checkout.
 
 - With no conflict, the work and the card stay as they were.
 - With a conflict, it leaves the merge open in the worktree and sends that task's worker the files that clash, as its next turn. The card goes, and the Log page shows the send-back with the cause `conflict`. The resolved work is then tested and judged like any other.
-- A delivery whose signature does not match the secret is refused. A signed one can only have `hq` look for a conflict, so a worker that read the secret could do no more than that.
+- A delivery whose signature does not match the secret is refused. A signed one can only have `hq` look for a conflict, or ask GitHub about pull requests, so a worker that read the secret could do no more than that.
 - Work whose worker left files uncommitted, or that was sent back three times in a row since you last replied, is left as it is.
+- When a pull request is closed on GitHub, `hq` asks GitHub itself for the state of each open task's pull request on that repository. One that was merged closes its task as `Accept`. One closed without merging closes its task as `reject`, which the Tasks page shows apart from `Accept`. Either way the task's cards leave the Queue and its worker stops.
+- A pull request reopened on GitHub leaves its task closed.
+- `hq` makes the same check of every open task's pull request when it starts and every hour after, so a merge or close it missed, as while it was down, still closes the task.
 
 ### Who is working
 
@@ -728,7 +731,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - The orchestrator's order and the tasks it holds are not stored. After a restart the oldest task leads and none is held until your next message or task.
 - The orchestrator orders tasks, not single cards: a task's card takes the task's place.
 - `hq` pushes a worker's commits before the tests and the judge, since the push is how you get to read them. On a public repository the branch is public at once, and whatever CI the repository already runs on a push runs the worker's code. Only a change to a hidden file or directory holds the push back.
-- `hq/<task id>` branches on GitHub are never deleted. A pull request you merge on GitHub yourself is not seen by `hq`: the task stays open until you tap Accept, which finds it merged and closes the task, or cancel it.
+- `hq/<task id>` branches on GitHub are never deleted. A pull request you merge or close on GitHub yourself closes its task (see [Conflicts GitHub tells hq of](#conflicts-github-tells-hq-of)).
 - Every repository with an `origin` gets these pushes, a shared one included, and its branch gets each merge.
 - A repository not on GitHub whose branch takes changes only through a pull request refuses the push. `hq` opens pull requests only on GitHub, so work there waits on a card until you merge the `hq/<task id>` branch yourself.
 - On GitHub, a branch rule that requires an approving review blocks every merge `hq` makes: its pull requests are opened with your token, so they are yours, and GitHub does not let you approve your own. Require the pull request and its checks, not a review.
@@ -737,7 +740,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - After a push that failed, the worker's next report pushes again. On GitHub, Accept does too. Elsewhere, Accept merges into your checkout.
 - Orchestrator turns over the task list run one at a time, so a message sent while tasks are being put in order waits for that turn.
 - Work sent back to the worker has already been pushed to its branch.
-- `hq` hears of a push only from GitHub's webhook, and acts only on the `push` event. A delivery GitHub could not make, as when `hq` was down, is not made again, and the conflict is found at the next push or at Accept.
+- `hq` hears of a push only from GitHub's webhook, and acts only on the `push` and `pull_request` events. A delivery GitHub could not make, as when `hq` was down, is not made again: the conflict is found at the next push or at Accept, and a merged or closed pull request at the next start or within the hour.
 - A restart judges every finished task again, so work that waited for your tap may be merged by the orchestrator instead.
 - A principle is used to answer workers' questions and to order tasks. The judge does not read principles, so "always ask me before touching sign-in" does not stop a merge.
 - A worker can read `<store>/chat/`, so it can word a question to fit a principle. It still gets only one of its own options back.

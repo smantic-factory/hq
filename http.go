@@ -81,6 +81,11 @@ const (
 	cancel       = "Cancel"
 	// canceled is how a task the user canceled closes.
 	canceled = "cancel"
+	// rejected is how a task closes whose pull request was closed on GitHub without merging, and gitHub who closed it.
+	rejected = "reject"
+	gitHub   = "github"
+	// A pull request merged or closed on GitHub whose delivery was lost is found within this long.
+	recheck = time.Hour
 	// A blurb is one short line on a phone.
 	blurbLength = 60
 	// A turn that chooses a directory is shown this many of the first lines of its README or CLAUDE.md, cut to this
@@ -423,8 +428,8 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// webhook takes GitHub's deliveries. A push to a branch wakes each task whose finished work waits on that branch,
-// to merge it again. It acts on nothing else, so the signature suffices: a forged push only has hq look for a conflict.
+// webhook takes GitHub's deliveries: a push wakes the work that waits on its branch, and a pull request closed has hq
+// ask GitHub itself about each open task's in that repository. A forged one only has hq look, so a signature suffices.
 func (s *server) webhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, hookLimit))
 	if err != nil {
@@ -437,30 +442,63 @@ func (s *server) webhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
-	var push struct {
+	var delivery struct {
 		Ref        string `json:"ref"`
+		Action     string `json:"action"`
 		Repository struct {
 			Name string `json:"full_name"`
 		} `json:"repository"`
 	}
-	if r.Header.Get("X-GitHub-Event") != "push" {
+	event := r.Header.Get("X-GitHub-Event")
+	if event != "push" && event != "pull_request" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	err = json.Unmarshal(body, &push)
+	err = json.Unmarshal(body, &delivery)
 	if err != nil {
-		http.Error(w, "unreadable push", http.StatusBadRequest)
+		http.Error(w, "unreadable "+event, http.StatusBadRequest)
 		return
 	}
-	if branch, found := strings.CutPrefix(push.Ref, "refs/heads/"); found {
+	if event == "pull_request" && delivery.Action == "closed" {
+		s.workers.Go(func() { s.closed(s.ctx, delivery.Repository.Name) })
+	}
+	if branch, found := strings.CutPrefix(delivery.Ref, "refs/heads/"); event == "push" && found {
 		s.mu.Lock()
-		if wake, waits := s.pushed[push.Repository.Name+" "+branch]; waits {
+		if wake, waits := s.pushed[delivery.Repository.Name+" "+branch]; waits {
 			close(wake)
-			delete(s.pushed, push.Repository.Name+" "+branch)
+			delete(s.pushed, delivery.Repository.Name+" "+branch)
 		}
 		s.mu.Unlock()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// closed closes each open task in repo, or in every repository when repo is empty, whose pull request GitHub says was
+// merged, as accepted, or closed without merging, as rejected. A pull request reopened later leaves its task closed.
+func (s *server) closed(ctx context.Context, repo string) {
+	s.mu.Lock()
+	tasks, err := answered(s.tasks)
+	s.mu.Unlock()
+	if err != nil {
+		return
+	}
+	for _, task := range tasks {
+		if !task.Answered.IsZero() || task.Pull == 0 || repo != "" && task.Repo != repo {
+			continue
+		}
+		bounded, stop := context.WithTimeout(ctx, gitTimeout)
+		state, _ := s.run(
+			bounded, task.Machine, "", task.Dir, "", "gh", "pr", "view", "hq/"+task.ID, "--json", "state,url", "--jq",
+			`.state+" "+.url`, "--repo", task.Repo,
+		)
+		stop()
+		switch {
+		case strings.HasPrefix(state, "MERGED "):
+			_ = s.settle(task.ID, accept, gitHub)
+		case strings.HasPrefix(state, "CLOSED "):
+			_ = s.settle(task.ID, rejected, gitHub)
+		}
+	}
 }
 
 // hook takes the events hq's own workers send: prompts are held open, and a call the user allowed is let through once.

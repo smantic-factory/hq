@@ -1009,6 +1009,17 @@ func (s *server) resume() error {
 			s.round(s.ctx, dir)
 		}
 	})
+	// A pull request merged or closed on GitHub while hq was off, or whose delivery was lost, still closes its task.
+	s.workers.Go(func() {
+		for {
+			s.closed(s.ctx, "")
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(recheck):
+			}
+		}
+	})
 	return nil
 }
 
