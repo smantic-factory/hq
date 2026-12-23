@@ -576,14 +576,12 @@ func github(t *testing.T, bare string) {
 		// A pull request is named by its branch, owner:branch from a fork, or by the number gh.number.<number> maps.
 		`task() { case "$1" in *hq/*) echo "${1#*hq/}" ;; *) cat "$at.number.$1" ;; esac; }`+"\n"+
 		`case "$1 $2" in`+"\n"+
-		// gh.required lists the checks the branch's protection requires, gh.repo is the repository's owner type and whether
-		// the login is its admin, as hq asks it, and gh.fork the name of the login's fork.
-		`"api "*) case "$2" in */rules/*) ;; */branches/*) cat "$at.required" 2>/dev/null || : ;; */forks) cat "$at.fork" ;; repos/*) cat "$at.repo" 2>/dev/null || : ;; esac ;;`+"\n"+
+		// gh.required lists the branch's required checks, gh.repo the repository's owner type and whether the login is
+		// its admin, gh.fork the name of the login's fork, and gh.pulls the open pull requests, one a line.
+		`"api "*) case "$2" in */rules/*) ;; */branches/*) cat "$at.required" 2>/dev/null || : ;; */forks) cat "$at.fork" ;; */pulls\?*) cat "$at.pulls" 2>/dev/null || : ;; repos/*) cat "$at.repo" 2>/dev/null || : ;; esac ;;`+"\n"+
 		// Each pull request opened is numbered in turn, and comes from the repository its head names.
 		`"pr create") cat > "$at.body"; n=$(($(ls "$at".number.* 2>/dev/null | wc -l) + 1)); echo "${4#*hq/}" > "$at.number.$n"`+"\n"+
 		`from=acme/greet; case "$4" in *:*) from=${4%%:*}/greet ;; esac; echo "OPEN https://github.com/acme/greet/pull/$n $from" > "$at.state.${4#*hq/}"; echo https://github.com/acme/greet/pull/$n ;;`+"\n"+
-		// gh.pulls is what pr list prints of the open pull requests.
-		`"pr list") cat "$at.pulls" 2>/dev/null ;;`+"\n"+
 		// gh.clash points main at the commit it names and fails the merge as GitHub does on a conflict; gh.refused fails it.
 		`"pr merge") if [ -f "$at.clash" ]; then git --git-dir="`+bare+`" update-ref refs/heads/main "$(cat "$at.clash")"; rm "$at.clash"; echo "X Pull request acme/greet#1 is not mergeable: the merge commit cannot be cleanly created." >&2; exit 1; fi`+"\n"+
 		`if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.$(task "$3")" ;;`+"\n"+
