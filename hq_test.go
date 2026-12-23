@@ -3074,6 +3074,84 @@ func TestResolutionOfAConflictAfterTheUsersAccept(t *testing.T) {
 	}
 }
 
+func TestResolutionOfAConflictAfterTheUsersAcceptOfWorkARuleHeld(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// clash is set when the repository's branch also changes the protected file, so the worker resolves it too.
+		clash bool
+	}{
+		{"ThatLeavesTheProtectedFileAloneMergesWithNoNewCard", false},
+		{"ThatChangesTheProtectedFileAsksTheUserAgain", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity(t)
+			turns := agents(t)
+			repo, bare := hub(t)
+			commit(t, repo, "greeting.txt", "Hello\n")
+			commit(t, repo, ".github/notes.txt", "Notes\n")
+			require.NoError(t, exec.Command("git", "-C", repo, "push", "-q", "origin", "main").Run())
+			// The work goes to the login's fork, where a hidden file may be pushed before anyone reads it.
+			fork := t.TempDir()
+			require.NoError(t, exec.Command("git", "init", "-q", "--bare", fork).Run())
+			require.NoError(t, exec.Command("git", "-C", repo, "config", "url."+fork+".insteadOf", "git@github.com:factory/greet.git").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.repo"), []byte("User false\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.fork"), []byte("factory/greet\n"), 0o600))
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			commit(t, worker.dir, ".github/notes.txt", "Notes!\n")
+			worker.print <- typed(greetingDone)
+			// The rule holds the work for its hidden file, and the judge is not asked.
+			review := waitForCard(t, started, cookie, ".github/notes.txt is a link, a program, a hidden file")
+			assert.Empty(t, turns)
+			later := ahead(t, bare)
+			landed := later("greeting.txt", "Good day\n")
+			if test.clash {
+				landed = later(".github/notes.txt", "Good notes\n")
+			}
+			require.NoError(t, exec.Command("git", "--git-dir", bare, "update-ref", "refs/heads/main", landed).Run())
+
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+			told := next(t, turns)
+			assert.Contains(t, told.flags, "--resume\n"+id+"\n")
+			if test.clash {
+				assert.Contains(t, told.stdin, "with conflicts in:\n.github/notes.txt\ngreeting.txt\n")
+				require.NoError(t, os.WriteFile(filepath.Join(told.dir, ".github", "notes.txt"), []byte("Good notes!\n"), 0o600))
+				require.NoError(t, exec.Command("git", "-C", told.dir, "add", ".github/notes.txt").Run())
+			}
+			commit(t, told.dir, "greeting.txt", "Good day!\n")
+			if !test.clash {
+				assert.Contains(t, told.stdin, "with conflicts in:\ngreeting.txt\n")
+			}
+			ended, err := exec.Command("git", "-C", told.dir, "rev-parse", "HEAD").Output()
+			require.NoError(t, err)
+			told.print <- typed(greetingDone)
+
+			if test.clash {
+				// The resolution changed the protected file, so what the user accepted of it no longer stands, and the judge is
+				// not asked.
+				waitForCard(t, started, cookie, ".github/notes.txt is a link, a program, a hidden file")
+				assert.Empty(t, turns)
+				assert.NotContains(t, calls(t, bare), "pr merge ")
+				return
+			}
+			// The hidden file is as the user accepted it, so the judge reads the resolution alone.
+			judge := next(t, turns)
+			assert.Contains(t, judge.stdin, "Judge that resolution alone, not the work again.")
+			judge.print <- typed(passed)
+			// The hidden file is as the user accepted it, so the resolution merges once its checks pass, with no card.
+			require.Eventually(t, func() bool {
+				return strings.Contains(calls(t, bare), "pr merge factory:hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(ended))+" --repo acme/greet\n")
+			}, patience, tick)
+			assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
 func TestAcceptGitHubRefusesForAConflictIsMergedAgainWithoutACard(t *testing.T) {
 	for _, test := range []struct {
 		name string
