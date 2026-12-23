@@ -69,7 +69,9 @@ type entry struct {
 	Unverified string `yaml:"unverified,omitempty"`
 	// Cause is why hq sent work back or left it to the user, in one word that the Log page filters by. On a task that
 	// fixes hq's process, it is why the work that task unblocks was sent back.
-	Cause   string `yaml:"cause,omitempty"`
+	Cause string `yaml:"cause,omitempty"`
+	// Unread is why hq cannot read the checks on GitHub for the task's work, while it keeps trying.
+	Unread  string `yaml:"unread,omitempty"`
 	Subject string `yaml:"-"`
 }
 

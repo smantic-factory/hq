@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -120,6 +121,12 @@ const (
 	checksTimeout = 30 * time.Minute
 	// GitHub starts a pull request's runs within seconds of the push, so hq asks again this often until they appear.
 	startPoll = 3 * time.Second
+	// None started by this time means none will start unasked, so hq closes and reopens the pull request to start them.
+	startWait = 30 * time.Second
+	// GitHub says whether a pull request merges within seconds of a push. Past this many asks, the merge itself finds out.
+	unknownLimit = 10
+	// ciScript is the script that runs a repository's CI. hq runs it on the worker's commit before GitHub's checks.
+	ciScript = ".github/scripts/ci"
 	// A network that drops for a moment is back within seconds. One still down after a minute is the user's to hear of.
 	reconnect = 2 * time.Second
 	outage    = time.Minute
@@ -271,6 +278,7 @@ const (
 	exhausted       = "spent"
 	runFailed       = "failed"
 	wentQuiet       = "quiet"
+	stuck           = "stuck"
 
 	// summaryAsk ends the prompt of the turn that summarizes a card, which is how that turn is told from the others.
 	summaryAsk   = "Summarize this card for the user.\n"
@@ -512,6 +520,9 @@ type position struct {
 	// What the card or log entry for that result says: the files changed, why it did not land, where to read it, why it is
 	// not pushed.
 	Shown, Note, Link, Unpushed string
+	// Checks is what the last merge found of the checks on the work: hq's run of the repository's CI script, then each
+	// check on GitHub that counts, with its state.
+	Checks string
 	// Summary leads the card in plain words. It is left out when the turn that writes it fails.
 	Summary string
 	// By is who settles the result, and Reply is the user's answer once they have given one.
@@ -1226,7 +1237,7 @@ func (s *server) step(ctx context.Context, task entry, at position) (position, e
 	}
 	asked := entry{
 		ID: at.Asked, Kind: at.Kind, Session: task.ID, Dir: task.Dir, Repo: work.task.Repo, Machine: task.Machine,
-		Created: time.Now().UTC(), Subject: work.subject(at.Shown, at.Link, at.Unpushed, at.Note), Cause: at.Cause,
+		Created: time.Now().UTC(), Subject: work.subject(at.Shown, at.Checks, at.Link, at.Unpushed, at.Note), Cause: at.Cause,
 	}
 	if at.Phase == waiting {
 		return work.wait(ctx, asked)
@@ -1429,9 +1440,11 @@ func (j *job) replay(ctx context.Context, head string) error {
 
 // gh runs gh for the task's repository on GitHub.
 func (j *job) gh(ctx context.Context, limit time.Duration, input string, args ...string) (string, error) {
-	return j.limited(
-		ctx, limit, j.task.Machine, j.task.Dir, input, "gh", slices.Concat(args, []string{"--repo", j.hosted})...,
-	)
+	// gh api takes no --repo: its path names the repository.
+	if args[0] != "api" {
+		args = slices.Concat(args, []string{"--repo", j.hosted})
+	}
+	return j.limited(ctx, limit, j.task.Machine, j.task.Dir, input, "gh", args...)
 }
 
 // pull is the state of the task's pull request and its address, such as "OPEN https://...". Empty when there is none.
@@ -2607,7 +2620,7 @@ func (j *job) leave(ctx context.Context, link string) (position, error) {
 	// The card's text and the diff come from another agent. Markers it cannot guess keep either from passing for the end.
 	fence := rand.Text()
 	prompt := j.brief + "\nThe card asks for a " + j.at.Kind + ". Its text, between two lines that read " + fence + ":\n" +
-		fence + "\n" + j.subject(j.at.Shown, link, j.at.Unpushed, j.at.Note) + "\n" + fence + "\n"
+		fence + "\n" + j.subject(j.at.Shown, j.at.Checks, link, j.at.Unpushed, j.at.Note) + "\n" + fence + "\n"
 	var known []string
 	if j.at.Kind == decision {
 		j.site.mu.Lock()
@@ -2786,7 +2799,8 @@ func (j *job) land(ctx context.Context, asked entry) (position, error) {
 		return position{Done: true}, nil
 	}
 	asked.Subject, asked.Answer, asked.Answered, asked.By, asked.Cause =
-		j.subject(j.at.Shown, merging.link), "Sent back to the worker. "+j.at.Note, time.Now().UTC(), orchestrator, j.at.Cause
+		j.subject(j.at.Shown, j.at.Checks, merging.link), "Sent back to the worker. "+j.at.Note, time.Now().UTC(),
+		orchestrator, j.at.Cause
 	// Work the worker can put right goes back to it without a card, a few times and never unlogged. Then the user sees it.
 	if merging.own != "" && j.at.By == orchestrator && !merging.back {
 		j.unblock(ctx, merging.own, false)
@@ -2833,6 +2847,8 @@ type merge struct {
 	judged, reason string
 	// resolved is how the worker resolved the conflicts after the user's Accept, the diff the judge then reads.
 	resolved string
+	// ran is what the card says of hq's run of the repository's CI script on the worker's commit.
+	ran string
 }
 
 // pass checks the work once against the repository's branch as it is now, and lands it. It returns why the work did
@@ -2848,9 +2864,32 @@ func (m *merge) pass(ctx context.Context) string {
 		return note
 	}
 	// The repository's branch goes into the work first, so what is listed, tested and judged is what lands.
+	shown := m.at.Shown
 	note = m.combine(ctx)
 	if note != "" {
 		return note
+	}
+	// Each check runs before the judge, so work left to the user is work GitHub would merge. The worker's commit is the
+	// same on every pass, so its CI script runs until it has passed once.
+	if m.ran == "" {
+		m.at.Checks = ""
+		note = m.script(ctx)
+		if note != "" {
+			return note
+		}
+	}
+	if m.hosted != "" {
+		// Once the branch has moved past the work, the pull request holds hq's merge of it: GitHub merges without the
+		// merge drivers in .gitattributes, and runs no checks on a pull request it finds conflicting.
+		note = m.checks(ctx, m.tip)
+		if note != "" {
+			return note
+		}
+	}
+	// The user accepted a list of files. When the repository has moved since, they are shown the new list first.
+	if m.at.By == device && m.at.Shown != shown {
+		m.at.Cause = movedOn
+		return "Not merged: what would land has changed since this card was made. Accept again if the list above is right."
 	}
 	if m.at.By == orchestrator {
 		note = m.vet(ctx)
@@ -2861,12 +2900,6 @@ func (m *merge) pass(ctx context.Context) string {
 	// GitHub merges only by a method the repository allows: a merge commit first, then a squash, then a rebase.
 	var method string
 	if m.hosted != "" {
-		// Once the branch has moved past the work, the pull request holds hq's merge of it: GitHub merges without the
-		// merge drivers in .gitattributes, and runs no checks on a pull request it finds conflicting.
-		note = m.checks(ctx, m.tip)
-		if note != "" {
-			return note
-		}
 		method, note = m.method(ctx)
 		if note != "" {
 			return note
@@ -2874,7 +2907,7 @@ func (m *merge) pass(ctx context.Context) string {
 	}
 	if m.at.By == orchestrator {
 		m.asked.Subject, m.asked.Answer, m.asked.Answered, m.asked.By =
-			m.subject(m.at.Shown, m.link, m.at.Unpushed, m.reason), accept, time.Now().UTC(), orchestrator
+			m.subject(m.at.Shown, m.at.Checks, m.link, m.at.Unpushed, m.reason), accept, time.Now().UTC(), orchestrator
 		// A merge that cannot be logged is not made: every decision made for the user must be one they can read.
 		err := write(m.site.asks, m.asked)
 		if err != nil {
@@ -3042,12 +3075,6 @@ func (m *merge) combine(ctx context.Context) string {
 	if err != nil {
 		m.at.Cause = toolFailed
 		return "Not merged: " + err.Error()
-	}
-	// The user accepted a list of files. When the repository has moved since, they are shown the new list first.
-	if m.at.By == device && stat != m.at.Shown {
-		m.at.Shown = stat
-		m.at.Cause = movedOn
-		return "Not merged: what would land has changed since this card was made. Accept again if the list above is right."
 	}
 	m.at.Shown = stat
 	return ""
@@ -3289,67 +3316,65 @@ func (m *merge) recall(ctx context.Context, diff, fence string) string {
 		fence + "\n"
 }
 
-// checks pushes the commit to the task's pull request and waits for its GitHub Actions runs. It returns why the work
-// does not merge on them: a push or a run that failed, runs hq could not read, or a branch that moved meanwhile.
+// script runs the repository's CI script on the worker's commit, in the worker's clone and on its machine, where the
+// worker's own code runs already. It returns why the work does not pass. A commit without the script has none to run.
+func (m *merge) script(ctx context.Context) string {
+	m.ran = ""
+	_, absent := m.git(ctx, m.task.Dir, "cat-file", "-e", m.before+":"+ciScript)
+	if absent != nil {
+		return ""
+	}
+	printed, err := m.limited(
+		ctx, checksTimeout, cmp.Or(m.task.Machine, m.site.pool), m.tree, "", filepath.Join(m.tree, ciScript),
+	)
+	switch {
+	case err == nil:
+		m.ran = "hq ran " + ciScript + " on the worker's commit: passed."
+		m.at.Checks = m.ran
+		return ""
+	case ctx.Err() != nil:
+		return m.halted(ctx.Err())
+	}
+	m.ran = "hq ran " + ciScript + " on the worker's commit: failed."
+	m.at.Checks = m.ran
+	m.at.Cause, m.back, m.red = checksFailed, true, true
+	output := printed + "\n" + err.Error()
+	return "Not merged: " + ciScript + " failed on the worker's commit, as it would in CI:\n" +
+		strings.ToValidUTF8(output[max(0, len(output)-outputLimit):], "")
+}
+
+// checks pushes the commit to the pull request, waits for the checks on GitHub that count and lists them for the card.
+// It returns why the work does not merge on them: a push or a check that failed, one pending, or a branch that moved.
 func (m *merge) checks(ctx context.Context, pushed string) string {
 	var err error
 	_, m.link, err = m.publish(ctx, pushed, m.at.By == device)
 	if err != nil {
 		m.at.Cause = pushFailed
+		m.at.Checks = strings.TrimSpace(m.ran + "\nNo check on GitHub has run: the work is not on GitHub.")
 		return "Not merged: " + err.Error()
 	}
-	// A fine-grained token cannot read GitHub's check runs, so hq watches the Actions runs on the worker's commit instead.
-	watching, stop := context.WithTimeout(ctx, checksTimeout)
-	defer stop()
-	list := []string{"run", "list", "--commit", pushed, "--json", "databaseId", "--jq", ".[].databaseId"}
-	runs, err := m.reach(watching, gitTimeout, list...)
-	// Work pushed only now may not have its runs started yet, nor may work the orchestrator accepts moments after
-	// its push, so hq waits for them unless the repository has no workflows.
-	if err == nil && runs == "" && (m.at.Unpushed != "" || m.at.By == orchestrator || pushed != m.before) {
-		workflows, unread := m.git(ctx, m.task.Dir, "ls-tree", "--name-only", pushed, ".github/workflows/")
-		for (workflows != "" || unread != nil) && err == nil && runs == "" {
-			select {
-			case <-watching.Done():
-				err = watching.Err()
-			case <-time.After(startPoll):
-				runs, err = m.reach(watching, gitTimeout, list...)
-			}
-		}
+	required, err := m.required(ctx)
+	if err != nil {
+		return m.halted(err)
 	}
-	passed := false
+	// ended is how each check that ran ended, by its name.
+	ended := map[string]string{}
+	runs, note := m.started(ctx, pushed, required)
 	for _, run := range strings.Fields(runs) {
-		_, err = m.reach(watching, checksTimeout, "run", "watch", run)
-		if err != nil {
-			break
+		if note == "" {
+			note = m.watched(ctx, run, required, ended)
 		}
-		var conclusion string
-		conclusion, err = m.reach(watching, gitTimeout, "run", "view", run, "--json", "conclusion", "--jq", ".conclusion")
-		if err != nil {
-			break
-		}
-		// A run that failed is the worker's to put right, with the log of the steps that failed.
-		if !slices.Contains([]string{"success", "skipped", "neutral"}, conclusion) {
-			return m.blame(watching, run, conclusion)
-		}
-		passed = passed || conclusion == "success"
 	}
+	m.list(required, ended, note != "")
+	missing := slices.DeleteFunc(slices.Clone(required), func(name string) bool { return ended[name] != "" })
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		m.at.Cause = checksFailed
-		return "Not merged: the checks on the pull request did not finish in " + checksTimeout.String() +
-			". See them at " + m.link
-	// What hq could not read is no fault of the worker's, so it is the user's card, and nothing merges unchecked.
-	case err != nil:
-		m.own = "GitHub would not show the checks on the pull request: " + err.Error()
-		m.at.Cause = toolFailed
-		// Only a refusal is the token's fault. A host that could not be reached or answered with an error of its own is not.
-		if strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), "Resource not accessible") {
-			return "Not merged: GitHub would not show the checks on the pull request. " +
-				"hq's token needs read access to the repository's Actions.\n" + err.Error()
-		}
-		return "Not merged: GitHub would not show the checks on the pull request.\n" + err.Error()
+	case note != "":
+		return note
+	case len(missing) > 0:
+		return m.stuck("the repository's branch requires " + strings.Join(missing, ", ") +
+			", and no check by that name ran on the pull request. hq reads only the checks of GitHub Actions.")
 	// A run that was skipped or neutral tested nothing, and nothing merges untested without the user.
-	case m.at.By == orchestrator && !passed:
+	case m.at.By == orchestrator && !slices.Contains(slices.Collect(maps.Values(ended)), "success"):
 		m.at.Cause = heldByRule
 		return "Not merged: no check on the pull request passed, and nothing merges untested without you."
 	}
@@ -3359,21 +3384,200 @@ func (m *merge) checks(ctx context.Context, pushed string) string {
 	if err == nil && !strings.HasPrefix(listed, m.head+"\t") {
 		return m.overtaken()
 	}
-	return ""
+	return m.mergeable(ctx)
 }
 
-// reach runs gh for as long as the checks are waited for: GitHub out of reach is asked again until ctx ends, since a
-// network that drops is no reason to stop a merge.
-func (m *merge) reach(ctx context.Context, limit time.Duration, args ...string) (string, error) {
-	for {
-		printed, err := m.gh(ctx, limit, "", args...)
-		if err == nil || !offline(err) {
-			return printed, err
+// required is the names of the checks the repository's branch requires on GitHub, by its protection and its rulesets.
+func (m *merge) required(ctx context.Context) ([]string, error) {
+	branch := strings.TrimPrefix(m.branch, "refs/heads/")
+	protected, err := m.reach(
+		ctx, gitTimeout, "api", "repos/"+m.hosted+"/branches/"+branch,
+		"--jq", ".protection.required_status_checks.contexts[]?",
+	)
+	if err != nil {
+		return nil, err
+	}
+	ruled, err := m.reach(
+		ctx, gitTimeout, "api", "repos/"+m.hosted+"/rules/branches/"+branch,
+		"--jq", `.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context`,
+	)
+	names := slices.DeleteFunc(strings.Split(protected+"\n"+ruled, "\n"), func(name string) bool { return name == "" })
+	slices.Sort(names)
+	return slices.Compact(names), err
+}
+
+// started is the Actions runs on the pushed commit, once GitHub has started them. A repository with no workflow and no
+// required check has none to wait for. When none start, hq closes and reopens the pull request, which starts them.
+func (m *merge) started(ctx context.Context, pushed string, required []string) (string, string) {
+	list := []string{"run", "list", "--commit", pushed, "--json", "databaseId", "--jq", ".[].databaseId"}
+	runs, err := m.reach(ctx, gitTimeout, list...)
+	workflows, unread := m.git(ctx, m.task.Dir, "ls-tree", "--name-only", pushed, ".github/workflows/")
+	if err == nil && workflows == "" && unread == nil && len(required) == 0 {
+		return runs, ""
+	}
+	for since, reopened := time.Now(), false; err == nil && runs == ""; {
+		switch waited := time.Since(since); {
+		case waited > checksTimeout:
+			return "", m.stuck("no check has started on the pull request in " + checksTimeout.String() +
+				", even after hq closed and reopened it to start them.")
+		case waited > startWait && !reopened:
+			// GitHub runs a pull request's workflows again when it is reopened.
+			_, err = m.reach(ctx, gitTimeout, "pr", "close", "hq/"+m.task.ID)
+			if err == nil {
+				_, err = m.reach(ctx, gitTimeout, "pr", "reopen", "hq/"+m.task.ID)
+			}
+			reopened = true
 		}
 		select {
 		case <-ctx.Done():
-			return printed, err
+			err = ctx.Err()
 		case <-time.After(startPoll):
+		}
+		if err == nil {
+			runs, err = m.reach(ctx, gitTimeout, list...)
+		}
+	}
+	if err != nil {
+		return "", m.halted(err)
+	}
+	return runs, ""
+}
+
+// watched waits for one run to end, and notes how each of its jobs ended. It returns why the work may not merge on it:
+// a check that counts failed, or the run is still going after checksTimeout.
+func (m *merge) watched(ctx context.Context, run string, required []string, ended map[string]string) string {
+	_, err := m.reach(ctx, checksTimeout, "run", "watch", run)
+	viewed := ""
+	if err == nil {
+		viewed, err = m.reach(
+			ctx, gitTimeout, "run", "view", run, "--json", "conclusion,jobs",
+			"--jq", `.conclusion, (.jobs[] | .name + "\t" + .conclusion)`,
+		)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return m.halted(ctx.Err())
+	case err != nil:
+		return m.stuck("run " + run + " on the pull request was still going after " + checksTimeout.String() + ".")
+	}
+	conclusion, jobs, _ := strings.Cut(viewed, "\n")
+	// Skipped and neutral are no failure, as GitHub reads them for a required check.
+	passing := []string{"success", "skipped", "neutral"}
+	failed := len(required) == 0 && !slices.Contains(passing, conclusion)
+	for line := range strings.Lines(jobs) {
+		name, state, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		ended[name] = cmp.Or(state, "pending")
+		failed = failed || slices.Contains(required, name) && !slices.Contains(passing, state)
+	}
+	// A run that failed is the worker's to put right, with the log of the steps that failed.
+	if failed {
+		return m.blame(ctx, run, conclusion)
+	}
+	return ""
+}
+
+// list is what the card says of the checks: hq's run of the CI script, then each check on GitHub that counts and how it
+// ended. One the wait was cut short of is not finished; with the wait over, it did not run.
+func (m *merge) list(required []string, ended map[string]string, cut bool) {
+	names := required
+	if len(required) == 0 {
+		names = slices.Sorted(maps.Keys(ended))
+	}
+	lines := make([]string, 0, len(names)+2)
+	lines = append(lines, m.ran, "Checks on GitHub that the repository's branch requires:")
+	if len(required) == 0 {
+		lines[1] = "Checks on GitHub. The repository's branch requires none, so each that ran counts:"
+	}
+	for _, name := range names {
+		state := ended[name]
+		switch {
+		case state == "" && cut:
+			state = "not finished"
+		case state == "":
+			state = "did not run"
+		}
+		lines = append(lines, "- "+name+": "+state)
+	}
+	if len(names) == 0 {
+		lines[1] = "No check ran on GitHub."
+	}
+	m.at.Checks = strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// mergeable is why GitHub would not merge the pull request into its branch: a conflict, or a branch out of date. The
+// pull request holds hq's merge already, so the branch is merged into the worker's worktree and the work goes back.
+func (m *merge) mergeable(ctx context.Context) string {
+	// GitHub works out whether a pull request merges a moment after a push, and says UNKNOWN until then.
+	state := "UNKNOWN"
+	for asked := 0; strings.HasPrefix(state, "UNKNOWN") && asked < unknownLimit; asked++ {
+		if asked > 0 {
+			select {
+			case <-ctx.Done():
+				return m.halted(ctx.Err())
+			case <-time.After(startPoll):
+			}
+		}
+		var err error
+		state, err = m.reach(
+			ctx, gitTimeout, "pr", "view", "hq/"+m.task.ID, "--json", "mergeable,mergeStateStatus",
+			"--jq", `.mergeable + " " + .mergeStateStatus`,
+		)
+		if err != nil {
+			return m.halted(err)
+		}
+	}
+	found := ""
+	switch {
+	case strings.HasPrefix(state, "CONFLICTING") || strings.HasSuffix(state, " DIRTY"):
+		found = "Not merged: GitHub says the pull request conflicts with the repository's branch."
+	case strings.HasSuffix(state, " BEHIND"):
+		found = "Not merged: GitHub says the pull request is out of date with the repository's branch."
+	default:
+		return ""
+	}
+	m.at.Cause = conflicted
+	err := m.replay(ctx, m.head)
+	if err != nil {
+		m.at.Cause = toolFailed
+		return found + " hq could not merge that branch into the worktree: " + err.Error()
+	}
+	m.back, m.red = true, true
+	return found + " hq has merged that branch into your work. Resolve each conflict and commit the merge."
+}
+
+// stuck is what the card says of a check that stays pending. It is the user's to hear of, never the worker's.
+func (m *merge) stuck(what string) string {
+	m.at.Cause = stuck
+	return "Not merged: " + what + " It looks stuck. See the pull request at " + m.link +
+		", and Retry once its checks have moved."
+}
+
+// halted is what the card says when hq stopped waiting for the checks, which happens as hq stops or the task ends.
+func (m *merge) halted(err error) string {
+	m.at.Cause = toolFailed
+	return "Not merged: hq stopped waiting for the checks on the pull request: " + err.Error()
+}
+
+// reach runs gh until GitHub answers, or ctx ends. What hq cannot read is shown on the task and asked for again, never
+// put on a card. A watch that runs out its limit, checksTimeout, is a run still pending, and is returned.
+func (m *merge) reach(ctx context.Context, limit time.Duration, args ...string) (string, error) {
+	for wait, failed := startPoll, false; ; wait = min(2*wait, outage) {
+		printed, err := m.gh(ctx, limit, "", args...)
+		pending := limit == checksTimeout && errors.Is(err, context.DeadlineExceeded)
+		if err == nil || ctx.Err() != nil || pending {
+			if failed {
+				m.site.amend(m.task.ID, func(stored *entry) { stored.Unread = "" })
+			}
+			return printed, err
+		}
+		failed = true
+		m.site.amend(m.task.ID, func(stored *entry) {
+			stored.Unread = "hq cannot read the checks on GitHub, and keeps trying: " + err.Error()
+		})
+		select {
+		case <-ctx.Done():
+			return printed, ctx.Err()
+		case <-time.After(wait):
 		}
 	}
 }
@@ -3519,8 +3723,8 @@ func (s *server) run(ctx context.Context, machine, id, dir, input, name string, 
 	}
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir, command.Stdin = dir, strings.NewReader(input)
-	// The GitHub token is for hq's own git and gh. A worker, and any tool it runs, is started without it.
-	if name == "claude" {
+	// The GitHub token is for hq's own git and gh. A worker, a repository's CI script and any tool they run go without it.
+	if name != "git" && name != "gh" {
 		command.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 			key, _, _ := strings.Cut(variable, "=")
 			return slices.Contains(tokens, key)
