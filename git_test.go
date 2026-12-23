@@ -1,0 +1,325 @@
+package hq_test
+
+import (
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWorkIsPushedWhereItsPullRequestComesFrom(t *testing.T) {
+	const held = "Not merged: .github/workflows/lint.yml is a hidden file or in a hidden directory, where CI workflows live, and those are not pushed unread"
+	for _, test := range []struct {
+		name string
+		// repository is the owner's type and whether hq's login administers it, as GitHub answers; open is whether the
+		// task's pull request is already open from the repository itself.
+		repository string
+		open       bool
+		card       string
+		forked     bool
+	}{
+		// GitHub runs a fork's checks with no secrets and a read-only token, so the workflow is checked before its card.
+		{"PersonsRepositoryTheLoginDoesNotOwn", "User false", false, "Not merged: .github/workflows/lint.yml is a link, a program, a hidden file, your principles or your goals, and those merge only with you.", true},
+		{"PullRequestAlreadyOpenFromTheRepository", "User false", true, held, false},
+		// An organization's code is not the login's to copy, and the owner's own login has no fork.
+		{"OrganizationsRepository", "Organization false", false, held, false},
+		{"RepositoryTheLoginOwns", "User true", false, held, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo, bare := hub(t)
+			// hq's login is factory, whose fork git reaches in a bare repository on disk.
+			fork := t.TempDir()
+			require.NoError(t, exec.Command("git", "init", "-q", "--bare", fork).Run())
+			require.NoError(t, exec.Command("git", "-C", repo, "config", "url."+fork+".insteadOf", "git@github.com:factory/greet.git").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.repo"), []byte(test.repository+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.fork"), []byte("factory/greet\n"), 0o600))
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			if test.open {
+				require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.state."+id), []byte("OPEN "+pullRequest+" acme/greet\n"), 0o600))
+			}
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, ".github/workflows/lint.yml", "on: pull_request\n")
+			made, err := exec.Command("git", "-C", worker.dir, "rev-parse", "HEAD").Output()
+			require.NoError(t, err)
+
+			worker.print <- typed(greetingDone)
+
+			review := waitForCard(t, started, cookie, test.card)
+			log := calls(t, bare)
+			assert.NotContains(t, log, "pr merge")
+			assert.Error(t, exec.Command("git", "-C", bare, "rev-parse", "--verify", "-q", "refs/heads/hq/"+id).Run())
+			pushed, err := exec.Command("git", "-C", fork, "rev-parse", "--verify", "-q", "refs/heads/hq/"+id).Output()
+			assert.Empty(t, turns)
+			if !test.forked {
+				require.Error(t, err)
+				assert.NotContains(t, log, "/forks")
+				assert.NotContains(t, log, "run watch")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, string(made), string(pushed))
+			assert.Contains(t, log, "pr create --head factory:hq/"+id+" --base main --title "+id+" --body-file - --repo acme/greet\n")
+			assert.Contains(t, log, "run watch 7 --repo acme/greet\n")
+
+			// The user's Accept merges the pull request from the fork.
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+			require.Eventually(t, func() bool {
+				return strings.Contains(calls(t, bare), "pr merge factory:hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(made))+" --repo acme/greet\n")
+			}, patience, tick)
+		})
+	}
+}
+
+func TestPushOriginRefusesAndCannotListIsNotTakenForAMove(t *testing.T) {
+	identity(t)
+	turns := agents(t)
+	repo := repository(t)
+	bare := origin(t, repo, "https://git.example/acme/greet.git")
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greet.go", greetingCode)
+	worker.print <- typed(greetingDone)
+	review := waitForCard(t, started, cookie, "go test passes")
+	// hq's push is refused, and origin goes away with it, so no read of origin's branch can say whether it moved.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\nrm -f \"$0\"\nmv "+bare+" "+bare+".gone\nexit 1\n"), 0o700))
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+	waitForCard(t, started, cookie, "Not merged: origin refused the push.")
+	assert.NotContains(t, page(started, cookie, "/").body, "moved each of the")
+	assert.Empty(t, turns)
+}
+
+func TestBranchCheckedOutWhenTheWorkerFinishedIsNotCarriedIntoAnother(t *testing.T) {
+	identity(t)
+	turns := agents(t)
+	repo := repository(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	// The user tries something on another branch while the worker finishes.
+	require.NoError(t, exec.Command("git", "-C", repo, "checkout", "-q", "-b", "experiment").Run())
+	commit(t, repo, "junk.txt", "not for main\n")
+	worker.print <- typed(greetingDone)
+	review := waitForCard(t, started, cookie, "go test passes")
+	require.NoError(t, exec.Command("git", "-C", repo, "checkout", "-q", "main").Run())
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+	}, patience, tick)
+	_, err := os.Stat(filepath.Join(repo, "greeting.txt"))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(repo, "junk.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestMergeNeverReplacesAFileTheUserKeepsOutOfGit(t *testing.T) {
+	turns := agents(t)
+	repo := repository(t)
+	commit(t, repo, ".gitignore", "local.cfg\n")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "local.cfg"), []byte("mine\n"), 0o600))
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	require.NoError(t, os.WriteFile(filepath.Join(worker.dir, "local.cfg"), []byte("the worker's\n"), 0o600))
+	require.NoError(t, exec.Command("git", "-C", worker.dir, "add", "-f", "local.cfg").Run())
+	require.NoError(t, exec.Command("git", "-C", worker.dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "-q", "-m", "local.cfg").Run())
+	worker.print <- typed(greetingDone)
+	review := waitForCard(t, started, cookie, "go test passes")
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+	waitForCard(t, started, cookie, "Not merged: the repository refused the merge.")
+	kept, err := os.ReadFile(filepath.Join(repo, "local.cfg"))
+	require.NoError(t, err)
+	assert.Equal(t, "mine\n", string(kept))
+}
+
+func TestFinishedWorkIsPushedToTheTasksOwnBranchForReview(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		url  string
+		// hosted is whether the origin is GitHub's, which gets a pull request.
+		hosted bool
+	}{
+		{"GitHubOverSSH", "git@github.com:acme/greet.git", true},
+		{"GitHubOverHTTPS", "https://github.com/acme/greet", true},
+		{"GitHubOverSSHAsAURL", "ssh://git@github.com/acme/greet.git", true},
+		{"AnotherHost", "git@example.com:acme/greet.git", false},
+		{"HostThatOnlyContainsTheName", "git@github.company.com:acme/greet.git", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo := repository(t)
+			bare := origin(t, repo, test.url)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, "greeting.txt", "Hello!\n")
+			made, err := exec.Command("git", "-C", worker.dir, "rev-parse", "HEAD").Output()
+			require.NoError(t, err)
+
+			worker.print <- typed(greetingDone)
+
+			review := waitForCard(t, started, cookie, "go test passes")
+			pushed, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/hq/"+id).Output()
+			require.NoError(t, err)
+			assert.Equal(t, string(made), string(pushed))
+			queue := page(started, cookie, "/").body
+			if !test.hosted {
+				assert.NotContains(t, queue, "Review on GitHub")
+				assert.Empty(t, calls(t, bare))
+				assert.NotContains(t, page(started, cookie, "/tasks").body, "pull request")
+				return
+			}
+			// The pull request goes from the task's branch into the repository's, titled with the task's id, with what the
+			// user wrote as its text. The Tasks page names it by its number.
+			assert.Contains(t, queue, `<a class="review" href="`+pullRequest+`">Review on GitHub</a>`)
+			assert.Contains(t, page(started, cookie, "/tasks").body, `<a href="`+pullRequest+`">pull request 1</a>`)
+			assert.Contains(t, calls(t, bare), "pr create --head hq/"+id+" --base main --title "+id+" --body-file -")
+			body, err := os.ReadFile(filepath.Join(bare, "gh.body"))
+			require.NoError(t, err)
+			assert.Equal(t, greetingTask, string(body))
+
+			// Accepting waits for the pull request's checks, then merges it on GitHub, naming the commit they passed on.
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+			require.Eventually(t, func() bool {
+				return strings.Contains(page(started, cookie, "/tasks").body, "<span>Accept</span>")
+			}, patience, tick)
+			asked := calls(t, bare)
+			checks := strings.Index(asked, "run watch 7 --repo acme/greet\n")
+			assert.Contains(t, asked, "run list --commit "+strings.TrimSpace(string(made))+" --json databaseId --jq .[].databaseId --repo acme/greet\n")
+			merge := strings.Index(asked, "pr merge hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(made))+" --repo acme/greet\n")
+			require.GreaterOrEqual(t, checks, 0)
+			assert.Greater(t, merge, checks)
+			assert.Contains(t, page(started, cookie, "/log").body, pullRequest)
+			assert.Contains(t, page(started, cookie, "/tasks").body, `<a href="`+pullRequest+`">pull request 1</a>`)
+			// The user's checkout is left as it was: the work reaches it through a pull from origin.
+			_, err = os.Stat(filepath.Join(repo, "greeting.txt"))
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func TestWorkThatCannotBePushedForReviewIsNotMergedOnGitHub(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// before happens in the repository once its origin is set up; work is what the worker commits.
+		before  func(t *testing.T, repo string)
+		work    func(t *testing.T, tree string)
+		finding string
+	}{
+		// A workflow runs on GitHub as soon as it is pushed, with the repository's secrets.
+		{"WorkflowFile", func(*testing.T, string) {}, func(t *testing.T, tree string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(tree, ".github", "workflows"), 0o700))
+			commit(t, tree, ".github/workflows/ci.yml", "on: push\n")
+		}, "Not pushed for review: .github/workflows/ci.yml is a hidden file or in a hidden directory, where CI workflows live, and those are not pushed unread"},
+		// A merge of the user's own unpushed commit, with the worker's later commit on top of it.
+		{"MergeOfTheUsersUnpushedCommit", func(*testing.T, string) {}, func(t *testing.T, tree string) {
+			commit(t, tree, "greet.go", greetingCode)
+			// The clone's origin is the user's repository, which gains a commit the worker then merges.
+			origin, err := exec.Command("git", "-C", tree, "remote", "get-url", "origin").Output()
+			require.NoError(t, err)
+			commit(t, strings.TrimSpace(string(origin)), "notes.txt", "not pushed yet\n")
+			require.NoError(t, exec.Command("git", "-C", tree, "fetch", "-q", "origin", "main").Run())
+			require.NoError(t, exec.Command("git", "-C", tree, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+				"-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", "FETCH_HEAD").Run())
+			commit(t, tree, "more.go", "package greet\n")
+		}, "Not pushed for review: the task&#39;s branch holds a merge that carries commits of yours that origin does not have. Push or fetch in "},
+		{"OriginRefusesThePush", func(t *testing.T, repo string) {
+			require.NoError(t, exec.Command("git", "-C", repo, "config", "remote.origin.pushurl", filepath.Join(t.TempDir(), "gone")).Run())
+		}, func(t *testing.T, tree string) { commit(t, tree, "greet.go", greetingCode) },
+			"Not pushed for review: git: exit status 128"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo, bare := hub(t)
+			test.before(t, repo)
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			worker := begin(t, turns, id)
+			test.work(t, worker.dir)
+
+			worker.print <- typed(greetingDone)
+
+			// Work for GitHub lands only through its pull request, so what cannot be pushed comes to the user, with no
+			// check run on it and no judge.
+			waitForCard(t, started, cookie, test.finding)
+			assert.NotContains(t, page(started, cookie, "/").body, "Review on GitHub")
+			assert.Error(t, exec.Command("git", "-C", bare, "rev-parse", "--verify", "-q", "refs/heads/hq/"+id).Run())
+			assert.NotContains(t, calls(t, bare), "pr merge")
+			assert.Empty(t, turns)
+		})
+	}
+}
+
+func TestReviewBranchFollowsACommitTheWorkerAmended(t *testing.T) {
+	turns := agents(t)
+	repo := repository(t)
+	bare := origin(t, repo, "git@github.com:acme/greet.git")
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	worker.print <- typed(greetingDone)
+	review := waitForCard(t, started, cookie, "go test passes")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0other": {"Say what changed in the commit message"}}).status)
+	again := next(t, turns)
+	require.NoError(t, exec.Command("git", "-C", again.dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "-q", "--amend", "-m", "End the greeting with an exclamation mark").Run())
+	amended, err := exec.Command("git", "-C", again.dir, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+
+	again.print <- typed(`{"status":"done","report":"The commit message now says what changed.","options":[]}`)
+
+	waitForCard(t, started, cookie, "The commit message now says what changed.")
+	pushed, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/hq/"+id).Output()
+	require.NoError(t, err)
+	assert.Equal(t, string(amended), string(pushed))
+}
+
+func TestPushCarriesOnlyTheTasksBranchAndTheWorkersCommits(t *testing.T) {
+	identity(t)
+	turns := agents(t)
+	repo := repository(t)
+	bare := origin(t, repo, "git@github.com:acme/greet.git")
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	made, err := exec.Command("git", "-C", worker.dir, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	// A release tag the user has not pushed would go along if their settings say tags follow.
+	for _, args := range [][]string{{"config", "push.followTags", "true"}, {"-c", "user.name=test", "-c", "user.email=test@example.invalid", "tag", "-a", "-m", "release", "v9.9.9"}} {
+		require.NoError(t, exec.Command("git", append([]string{"-C", repo}, args...)...).Run())
+	}
+
+	worker.print <- typed(greetingDone)
+
+	waitForCard(t, started, cookie, "go test passes")
+	pushed, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/hq/"+id).Output()
+	require.NoError(t, err)
+	assert.Equal(t, string(made), string(pushed))
+	assert.Error(t, exec.Command("git", "-C", bare, "rev-parse", "--verify", "-q", "refs/tags/v9.9.9").Run())
+}

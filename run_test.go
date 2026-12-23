@@ -1,0 +1,375 @@
+package hq_test
+
+import (
+	"bufio"
+	"context"
+	"hq"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	carrier "go.temporal.io/sdk/client"
+)
+
+func TestClaudeIsStartedWithoutTheGitHubToken(t *testing.T) {
+	turns := agents(t)
+	repo, bare := hub(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		t.Setenv(name, "secret")
+	}
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	assert.Empty(t, worker.tokens)
+	commit(t, worker.dir, "greet.go", greetingCode)
+	worker.print <- typed(greetingDone)
+	judge := next(t, turns)
+	assert.Empty(t, judge.tokens)
+
+	judge.print <- typed(passed)
+
+	// hq's own gh still has the token: it pushes, checks and merges with it.
+	require.Eventually(t, func() bool { return strings.Contains(calls(t, bare), "pr merge hq/"+id+" ") }, patience, tick)
+	// The fake writes the token just after the call, so a read in between finds the file empty.
+	require.Eventually(t, func() bool {
+		token, err := os.ReadFile(filepath.Join(bare, "gh.token"))
+		return err == nil && string(token) == "secret\n"
+	}, patience, tick)
+}
+
+func TestTaskOnAnotherMachineRunsThroughItsRunnerAndMergesOnATap(t *testing.T) {
+	turns := agents(t)
+	repo, address := repository(t), temporal(t)
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address)
+	stop := runner(t, address, "lime")
+	cookie := pair(t, started)
+	id := delegate(t, started, cookie, greetingTask, repo, "lime")
+	worker := begin(t, turns, id)
+	// The worktree is beside the repository: hq's store is not on the other machine.
+	assert.Equal(t, filepath.Join(repo+".hq", id), worker.dir)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	worker.print <- typed(greetingDone)
+	// The orchestrator's rule reads hq's own disk, so work on another machine always waits for the tap.
+	review := waitForCard(t, started, cookie, "Not merged: this work is on lime, where hq cannot yet check a change against your principles folder, so it merges only with you.")
+	assert.Contains(t, page(started, cookie, "/").body, "greeting.txt | 1 ")
+	assert.Contains(t, page(started, cookie, "/tasks").body, filepath.Base(repo)+" on lime")
+	_, err := os.Stat(filepath.Join(repo, "greeting.txt"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+
+	require.Eventually(t, func() bool {
+		stored, err := os.ReadFile(filepath.Join(started.store, "tasks", id+".md"))
+		return err == nil && strings.Contains(string(stored), "by: device\nanswer: Accept\n")
+	}, patience, tick)
+	merged, err := os.ReadFile(filepath.Join(repo, "greeting.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "Hello!\n", string(merged))
+	assert.Empty(t, turns)
+	assert.Equal(t, 0, stop())
+}
+
+func TestTaskWaitsForItsMachineToComeBack(t *testing.T) {
+	turns := agents(t)
+	repo, address := repository(t), temporal(t)
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address)
+	stop := runner(t, address, "lime")
+	cookie := pair(t, started)
+	id := delegate(t, started, cookie, greetingTask, repo, "lime")
+	begin(t, turns, id).print <- typed(greetingAsk)
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, 0, stop())
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+
+	// A command that no runner took within its time ends as a failed workflow. hq starts the same command again, and again.
+	reached, err := carrier.Dial(carrier.Options{HostPort: address})
+	require.NoError(t, err)
+	defer reached.Close()
+	require.Eventually(t, func() bool {
+		listed, err := reached.ListWorkflow(context.Background(), &workflowservice.ListWorkflowExecutionsRequest{Query: "WorkflowType = 'run' AND ExecutionStatus = 'Failed'"})
+		if err != nil {
+			return false
+		}
+		untaken := map[string]int{}
+		for _, execution := range listed.GetExecutions() {
+			events := reached.GetWorkflowHistory(context.Background(), execution.GetExecution().GetWorkflowId(), execution.GetExecution().GetRunId(), false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+			first, err := events.Next()
+			if err != nil {
+				return false
+			}
+			given := first.GetWorkflowExecutionStartedEventAttributes().GetInput().String()
+			if untaken[given]++; untaken[given] == 3 {
+				return true
+			}
+		}
+		return false
+	}, time.Minute, 100*time.Millisecond)
+	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+
+	// Once the machine is back, the worker's turn runs there and the task goes on as if it had never been away.
+	runner(t, address, "lime")
+	worker := next(t, turns)
+	require.Contains(t, worker.flags, "--resume\n"+id+"\n")
+	assert.Equal(t, "Period", worker.stdin)
+	commit(t, worker.dir, "greeting.txt", "Hello.\n")
+	worker.print <- typed(greetingDone)
+	waitForCard(t, started, cookie, "Not merged: this work is on lime")
+	assert.Empty(t, turns)
+}
+
+func TestWorkerOnTheWorkersRunnerOutlivesHqAndIsJoinedByTheNext(t *testing.T) {
+	turns := agents(t)
+	repo, address, store, home := repository(t), temporal(t), t.TempDir(), t.TempDir()
+	started := start(t, store, home, "-temporal", address, "-workers", "pool")
+	runner(t, address, "pool")
+	cookie := pair(t, started)
+	// The task names no machine, so its worker runs on the runner hq was given, in the worktree hq made in its own store.
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	assert.Equal(t, filepath.Join(store, "work", id), worker.dir)
+	reached, err := carrier.Dial(carrier.Options{HostPort: address})
+	require.NoError(t, err)
+	defer reached.Close()
+	require.Equal(t, 1, joins(reached, id))
+
+	require.Equal(t, 0, started.stop())
+	// The worker is not hq's child, so it goes on while hq is away.
+	select {
+	case <-worker.gone:
+		require.FailNow(t, "the worker stopped with hq")
+	default:
+	}
+	again := start(t, store, home, "-temporal", address, "-workers", "pool")
+	require.Eventually(t, func() bool { return joins(reached, id) == 2 }, patience, tick)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	worker.print <- typed(greetingDone)
+
+	// The next hq reads the result of the turn it found running, and started no second worker.
+	waitForCard(t, again, cookie, "Not merged: no GitHub Actions workflow checks this work, and nothing merges untested without you.")
+	assert.Contains(t, page(again, cookie, "/").body, "greeting.txt | 1 ")
+	assert.Empty(t, turns)
+}
+
+func TestChatTurnOnTheOrchestratorsRunnerOutlivesHqAndIsJoinedByTheNext(t *testing.T) {
+	turns := agents(t)
+	address, store, home := temporal(t), t.TempDir(), t.TempDir()
+	started := start(t, store, home, "-temporal", address, "-orchestrator", "brain")
+	runner(t, address, "brain")
+	cookie := pair(t, started)
+	message := uuid.New().String()
+	posted := request(context.Background(), http.MethodPost, started.url+"/chat", "Cookie", cookie, url.Values{"id": {message}, "message": {"What is open?"}}.Encode())
+	require.Equal(t, http.StatusSeeOther, posted.status)
+	// The turn runs where its runner was started, whose home keeps the conversation's session.
+	turn := next(t, turns)
+	here, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, here, turn.dir)
+	reached, err := carrier.Dial(carrier.Options{HostPort: address})
+	require.NoError(t, err)
+	defer reached.Close()
+	require.Equal(t, 1, joins(reached, message))
+
+	require.Equal(t, 0, started.stop())
+	select {
+	case <-turn.gone:
+		require.FailNow(t, "the turn stopped with hq")
+	default:
+	}
+	again := start(t, store, home, "-temporal", address, "-orchestrator", "brain")
+	require.Eventually(t, func() bool { return joins(reached, message) == 2 }, patience, tick)
+	turn.print <- typed(`{"reply":"Nothing is open.","tasks":[]}`)
+
+	// The next hq stores the reply of the turn it found running, and started no second one.
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(again, cookie, "/chat").body, `<p class="reply">Nothing is open.</p>`)
+	}, patience, tick)
+	assert.Empty(t, turns)
+}
+
+func TestQuietWorkerOnTheWorkersRunnerIsStoppedByRetry(t *testing.T) {
+	turns := agents(t)
+	repo, address := repository(t), temporal(t)
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address, "-workers", "pool", "-quiet", "300ms")
+	runner(t, address, "pool")
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	quiet := waitForCard(t, started, cookie, "The worker has made no call for 300ms.")
+
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {quiet}, "q0": {"Retry"}}).status)
+
+	// The runner stops the worker the way a cancel does, and the same turn runs again there.
+	stopped(t, worker)
+	again := next(t, turns)
+	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+	commit(t, again.dir, "greeting.txt", "Hello!\n")
+	again.print <- typed(greetingDone)
+	waitForCard(t, started, cookie, "greeting.txt | 1 ")
+}
+
+func TestRunnerToldToStopFinishesTheTurnInHand(t *testing.T) {
+	turns := agents(t)
+	repo, address := repository(t), temporal(t)
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address, "-workers", "pool")
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	reader, writer := io.Pipe()
+	exit := make(chan int, 1)
+	go func() {
+		exit <- hq.Run(ctx, []string{"-temporal", address, "-runner", "pool"}, hq.Options{Stdout: writer, Stderr: io.Discard})
+	}()
+	lines := bufio.NewReader(reader)
+	line, err := lines.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "running commands for pool\n", line)
+	cookie := pair(t, started)
+	worker := begin(t, turns, assign(t, started, cookie, greetingTask, repo))
+
+	// A deploy of the runner tells it to stop in the middle of the worker's turn, and starts the new one beside it.
+	stop()
+	line, err = lines.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "stopping once the commands in hand are done\n", line)
+	runner(t, address, "pool")
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	worker.print <- typed(greetingDone)
+
+	// The turn ran to its end and hq read its result, asking the new runner about the worktree. Only then did the old runner go.
+	waitForCard(t, started, cookie, "Not merged: no GitHub Actions workflow checks this work, and nothing merges untested without you.")
+	assert.Equal(t, 0, <-exit)
+}
+
+func TestWorkerLeftRunningOnAnotherMachineIsJoinedNotDoubled(t *testing.T) {
+	turns := agents(t)
+	repo, address, id := repository(t), temporal(t), uuid.New().String()
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address)
+	runner(t, address, "lime")
+	cookie := pair(t, started)
+	// An hq that died without a word leaves its worker's turn running on the other machine, under the task's id.
+	reached, err := carrier.Dial(carrier.Options{HostPort: address})
+	require.NoError(t, err)
+	defer reached.Close()
+	_, err = reached.ExecuteWorkflow(context.Background(), carrier.StartWorkflowOptions{ID: id, TaskQueue: "hq"}, "run", "lime",
+		map[string]any{"Dir": repo, "Input": "the turn that was left running", "Name": "claude", "Args": []string{"--resume", id}})
+	require.NoError(t, err)
+	left := next(t, turns)
+	require.Equal(t, "the turn that was left running", left.stdin)
+
+	added := request(context.Background(), http.MethodPost, started.url+"/tasks", "Cookie", cookie, url.Values{"id": {id}, "text": {greetingTask}, "dir": {repo}, "machine": {"lime"}}.Encode())
+	require.NoError(t, added.err)
+	require.Equal(t, http.StatusSeeOther, added.status)
+	// hq joins that turn where it would have started one, which the turn's history records.
+	require.Eventually(t, func() bool { return joins(reached, id) == 1 }, patience, tick)
+	// What the turn prints is the task's result, and no second worker was started beside it.
+	left.print <- typed(greetingDone)
+
+	waitForCard(t, started, cookie, "Not merged: this work is on lime")
+	assert.Empty(t, turns)
+}
+
+func TestCancelStopsAWorkerOnAnotherMachine(t *testing.T) {
+	turns := agents(t)
+	repo, address := repository(t), temporal(t)
+	started := start(t, t.TempDir(), t.TempDir(), "-temporal", address)
+	runner(t, address, "lime")
+	cookie := pair(t, started)
+	id := delegate(t, started, cookie, greetingTask, repo, "lime")
+	worker := begin(t, turns, id)
+
+	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, id).status)
+
+	stopped(t, worker)
+	assert.Equal(t, 0, started.stop())
+}
+
+func TestPushThatCannotReachGitHubIsTriedAgain(t *testing.T) {
+	turns := agents(t)
+	repo := repository(t)
+	bare := origin(t, repo, "git@github.com:acme/greet.git")
+	// The first push finds no network, as when the name github.com does not resolve for a moment. The real git runs otherwise.
+	real, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin, dropped := t.TempDir(), filepath.Join(t.TempDir(), "dropped")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+
+		`case " $* " in *" push "*) if [ ! -f "`+dropped+`" ]; then touch "`+dropped+`"; echo "fatal: unable to access 'https://github.com/acme/greet.git/': Could not resolve host: github.com" >&2; exit 128; fi ;; esac`+"\n"+
+		`exec "`+real+`" "$@"`+"\n"), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greeting.txt", "Hello!\n")
+	made, err := exec.Command("git", "-C", worker.dir, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+
+	worker.print <- typed(greetingDone)
+
+	waitForCard(t, started, cookie, "go test passes")
+	_, err = os.Stat(dropped)
+	require.NoError(t, err)
+	pushed, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/hq/"+id).Output()
+	require.NoError(t, err)
+	assert.Equal(t, string(made), string(pushed))
+	queue := page(started, cookie, "/").body
+	assert.NotContains(t, queue, "Not pushed for review")
+	assert.Contains(t, queue, `<a class="review" href="`+pullRequest+`">Review on GitHub</a>`)
+}
+
+func TestWorkerRefusedAtAUsageLimitRunsTheSameTurnOnceItResets(t *testing.T) {
+	turns := agents(t)
+	repo := repository(t)
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	begin(t, turns, id).print <- typed(greetingAsk)
+	asked := waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Period"}}).status)
+	resets := time.Now().Add(2 * time.Second).Truncate(time.Second).UTC()
+
+	next(t, turns).print <- refusal(resets) + "\n" + `{"is_error":true,"result":"You've hit your limit"}`
+
+	// The task waits for the limit to reset, with no card and no new session started in place of the refused one.
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(started, cookie, "/tasks").body, "starts "+resets.Local().Format("Jan 2 15:04"))
+	}, patience, tick)
+	assert.Contains(t, page(started, cookie, "/").body, "Nothing is waiting on you.")
+	again := next(t, turns)
+	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+	assert.Equal(t, "Period", again.stdin)
+	again.print <- typed(greetingAsk)
+	waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	stored, err := os.ReadFile(filepath.Join(started.store, "tasks", id+".md"))
+	require.NoError(t, err)
+	// The refused run did no turn's work.
+	assert.Contains(t, string(stored), "turns: 2\n")
+}
+
+func TestRunnerCarriesAWorkersUsageAndResultHowEverMuchItPrinted(t *testing.T) {
+	turns := agents(t)
+	repo, address, store, week := repository(t), temporal(t), t.TempDir(), time.Now().Add(72*time.Hour).Truncate(time.Second).UTC()
+	started := start(t, store, t.TempDir(), "-temporal", address, "-workers", "pool")
+	runner(t, address, "pool")
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+
+	// A file the worker read is in its stream, more than Temporal carries in one result.
+	begin(t, turns, id).print <- `{"type":"user","message":{"content":"` + strings.Repeat("x", 2<<20) + `"}}` + "\n" + limits(0.2, week) + "\n" + limits(0.23, week) + "\n" + typed(greetingAsk)
+
+	waitForCard(t, started, cookie, "Which mark should the greeting end with?")
+	stored, err := os.ReadFile(filepath.Join(store, "tasks", id+".md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(stored), "used: 3\n")
+}
