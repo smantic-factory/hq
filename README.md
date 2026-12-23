@@ -331,9 +331,11 @@ ln -sfT ~/dotfiles ~/hq-store/principles
 
 ### Review on GitHub
 
-Each time a worker reports that it is finished, `hq` pushes its commits to the branch `hq/<task id>` on `origin`. For a GitHub repository it also opens a pull request from that branch into the branch your checkout is on, with what you wrote as its text, and the card links to it. A worker cannot push; `hq` does, and only to that one branch, with force, since a worker may amend a commit. When a git or `gh` command cannot reach `origin` or GitHub, for example because a name does not resolve, `hq` runs it again for about a minute before it gives you a card.
+Each time a worker reports that it is finished, `hq` pushes its commits to the branch `hq/<task id>`, on `origin` or, for a GitHub repository a person owns, on the fork `hq`'s login has of it. For a GitHub repository it also opens a pull request from that branch into the branch your checkout is on, with what you wrote as its text, and the card links to it. A worker cannot push; `hq` does, and only to that one branch, with force, since a worker may amend a commit. When a git or `gh` command cannot reach `origin` or GitHub, for example because a name does not resolve, `hq` runs it again for about a minute before it gives you a card.
 
 `hq` runs `gh` for the pull request, which needs a GitHub token in `GH_TOKEN` (or a `gh auth login`) with read and write access to the repository's contents and pull requests, and read access to its Actions. Merging work that changes `.github/workflows/` also needs the Workflows permission. A fine-grained token cannot read GitHub's check runs, so `hq` reads the Actions runs instead.
+
+A fork needs the token to make the fork and push to it, workflows included. A `gh auth login` with the `repo` and `workflow` scopes can.
 
 The pull request is titled with the task's id, so a pull request and its task are found by the same name.
 
@@ -345,9 +347,14 @@ A worker's question links its task's pull request too, while that pull request i
 - On GitHub, work lands only through its pull request, so work that could not be pushed is not merged. The card says why. Put the cause right and tap Accept: `hq` tries the push again.
 - `hq` does not push a task whose starting commit is not on `origin` as far as this clone knows: the branch would carry your own unpushed commits to GitHub. A GitHub task starts from `origin`, so this applies only to the other repositories.
 - After a worker has resolved a conflict, the merge is pushed only if every commit of yours it brought in is on `origin`. Otherwise the work is not pushed.
-- `hq` does not push work that changes a hidden file or anything in a hidden directory, such as `.github/workflows/`, until you tap Accept. A pushed workflow runs on GitHub at once with the repository's secrets, so that work comes to you first, because it is not a kind of file that merges without you.
+- `hq` does not push work that changes a hidden file or anything in a hidden directory, such as `.github/workflows/`, to the repository itself until you tap Accept. A workflow pushed there runs on GitHub at once with the repository's secrets, so that work comes to you first, because it is not a kind of file that merges without you.
 - On GitHub, accepted work reaches your checkout only when you pull. `hq` leaves the checkout as it is.
 - Once a task has a pull request on GitHub, the Tasks page links it by its number.
+- For a GitHub repository a person owns and `hq`'s login does not, `hq` pushes to the login's fork of it, which it asks GitHub to make when there is none, and opens the pull request from there. GitHub runs a fork's pull request checks with no secrets and a read-only token, so they run on every change, a workflow included, before the judge or any card. A pull request that is already open keeps the repository it comes from.
+- An organization's repository is never forked, since its code is not the login's to copy, and neither is one the login owns. Their work is pushed to the repository itself.
+- On a private repository, GitHub runs no checks on a fork's pull request until its owner turns on "Run workflows from fork pull requests", under Settings, Actions, General. Leave "Send write tokens to workflows from pull requests" and "Send secrets to workflows from pull requests" off, or a fork's checks get them. Until it is on, the checks never start, and the work comes to you as stuck.
+- A repository's pull request checks must pass without its secrets, since a fork's checks get none.
+- The Tasks page does not offer the login's forks: they hold the work `hq` pushes.
 
 ### Conflicts GitHub tells hq of
 
@@ -760,7 +767,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - Without `-temporal`, cards do not survive an `hq` restart. Each open task's worker is run once more to give its result again, and the orchestrator settles that result again: one worker turn per open task, plus a test run and a judge turn, or an answer turn, and a push for what it leaves to you. The count of send-backs starts again too, so a task that fails its tests can take three more turns before you see it.
 - The orchestrator's order and the tasks it holds are not stored. After a restart the oldest task leads and none is held until your next message or task.
 - The orchestrator orders tasks, not single cards: a task's card takes the task's place.
-- `hq` pushes a worker's commits before the tests and the judge, since the push is how you get to read them. On a public repository the branch is public at once, and whatever CI the repository already runs on a push runs the worker's code. Only a change to a hidden file or directory holds the push back.
+- `hq` pushes a worker's commits before the tests and the judge, since the push is how you get to read them and how GitHub runs its checks. On a public repository the branch is public at once, and the repository's CI runs the worker's code: from a fork with no secrets, and on the repository itself with them. Only a change to a hidden file or directory holds back a push to the repository itself.
 - `hq/<task id>` branches on GitHub are never deleted. A pull request you merge or close on GitHub yourself closes its task (see [Conflicts GitHub tells hq of](#conflicts-github-tells-hq-of)).
 - Every repository with an `origin` gets these pushes, a shared one included, and its branch gets each merge.
 - A repository not on GitHub whose branch takes changes only through a pull request refuses the push. `hq` opens pull requests only on GitHub, so work there waits on a card until you merge the `hq/<task id>` branch yourself.

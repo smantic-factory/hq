@@ -523,7 +523,7 @@ func (s *server) closed(ctx context.Context, repo string) {
 		}
 		bounded, stop := context.WithTimeout(ctx, gitTimeout)
 		state, _ := s.run(
-			bounded, task.Machine, "", task.Dir, "", "gh", "pr", "view", "hq/"+task.ID, "--json", "state,url", "--jq",
+			bounded, task.Machine, "", task.Dir, "", "gh", "pr", "view", strconv.Itoa(task.Pull), "--json", "state,url", "--jq",
 			`.state+" "+.url`, "--repo", task.Repo,
 		)
 		stop()
@@ -1775,15 +1775,17 @@ func (s *server) taskPage(w http.ResponseWriter, r *http.Request) {
 	listed, err := s.run(
 		waited, "", "", "", "",
 		"gh", "api", "--cache", listing, "--paginate", "user/repos?affiliation=owner,collaborator&per_page=100",
-		"--jq", ".[].full_name",
+		"--jq", `.[] | .full_name+" "+(.fork|tostring)`,
 	)
 	stop()
 	var github []string
-	for _, name := range strings.Fields(listed) {
-		// One already listed, cloned here or named by its tasks, is not offered twice.
-		if err == nil && hosted.MatchString(name) && !slices.ContainsFunc(offered, func(known project) bool {
+	for line := range strings.Lines(listed) {
+		name, fork, _ := strings.Cut(strings.TrimSpace(line), " ")
+		// One already listed, cloned here or named by its tasks, is not offered twice, and a fork holds hq's own pushes.
+		seen := slices.ContainsFunc(offered, func(known project) bool {
 			return known.Dir == filepath.Join(s.clones, name) || known.Name == name
-		}) {
+		})
+		if err == nil && fork == "false" && hosted.MatchString(name) && !seen {
 			github = append(github, name)
 		}
 	}
@@ -3181,7 +3183,7 @@ func (s *server) branch(ctx context.Context, dir string) (string, error) {
 	address, _ := s.run(ctx, "", "", dir, "", "git", "config", "--get", "remote.origin.url")
 	if onGitHub(strings.TrimSpace(address)) != "" {
 		branch, detached := s.run(ctx, "", "", dir, "", "git", "symbolic-ref", "-q", "--short", "HEAD")
-		_, unfetched := s.run(ctx, "", "", dir, "", "git", "fetch", "-q", "origin")
+		_, unfetched := s.run(ctx, "", "", dir, "", "git", "fetch", "-q", origin)
 		unread := errors.Join(detached, unfetched)
 		if unread != nil {
 			return "", fmt.Errorf("fetch the branch of %s: %w", dir, unread)

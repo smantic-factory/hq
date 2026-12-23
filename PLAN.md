@@ -225,6 +225,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 - "Yeah I want the orchestrator to eventually be a second brain". The agent of 2026-12-22 is the base phase 2 grows from.
 - Task #73's review card waited 86 hours after pull request 78 was merged on GitHub, and task #67's stayed up after pull request 80 was. A pull request merged or closed on GitHub without `hq` closes its task and takes its cards off the Queue. Asked about tasks whose pull requests were already merged or closed, he chose "Yes, and also check regularly for any missed merges or closes". Asked about a closed pull request reopened later, he chose "Leave the task closed". Asked how a task closes when its pull request is closed unmerged, he chose "Closed as rejected, kept distinct from accepted tasks". "Tasks only ever have one pull request."
 - Asked whether `hq` should judge work before it pushes it, so the judge runs ahead of GitHub's checks, he answered "the builder should make CI work before any reviews happen". The checks stay first: a failure goes back to the worker before the judge or any card sees the work, and CI runs work no one has judged yet (Risk 4).
+- Work that changes a hidden file was not pushed before his Accept, so GitHub's checks ran on it only after his review. Asked whether `hq` should open its pull requests from `smantic-factory`'s fork, so CI runs before he reviews workflow changes, he chose "Yes, push from the fork": "Every task's pull request comes from smantic-factory's copy. GitHub runs its checks there with no secrets, so CI passes before any card. homelab needs one setting from your PC."
 
 ## Status
 
@@ -479,7 +480,8 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **No give-up after three send-backs** is built: work `hq` would send back a fourth time in a row waits, with no card, on one task the orchestrator writes to fix `hq`'s process, then goes back to its worker once that task merges. Sent back again after that, or with no task made, it is his card. The fix task is marked by the cause its work was sent back for, and is judged against his words for that work.
 - **Budgets** are built: the orchestrator gives each task a budget in points when it reads it, and when it adds one in the chat or to unblock work, from the points the closed tasks in its repository used. A worker run's cap is the lesser of what is left of the budget and of the share, the orchestrator's turns for a task count against its budget, and a goal's tasks share one. A task that has used its budget stops on a `failure` card that asks him for more, recommending as many points again. Left: a task held to its budget on ripper.
 - **Only important decisions** is built for a task's start-up questions: the orchestrator answers a detail itself, with its reason on the Log, and puts to him one at a time only a choice that changes a decision of his or what he asked for, cannot be undone or needs more budget. A worker's question is answered the same way: the orchestrator picks one of the worker's options with its reason, unless only he may decide it.
-- **The judge reads his principles** is built: the document and the messages kept as principles are in the judge's prompt. Work that breaks one goes back to its worker with the principle named, work that one leaves to him is risky and his card, and a document `hq` cannot read sends the work to him. Every check on the pull request counts since #88. Left of the rules: work that changes a hidden file is pushed, and checked on GitHub, only after his Accept.
+- **The judge reads his principles** is built: the document and the messages kept as principles are in the judge's prompt. Work that breaks one goes back to its worker with the principle named, work that one leaves to him is risky and his card, and a document `hq` cannot read sends the work to him. Every check on the pull request counts since #88.
+- **CI before any review** is built: work on a repository a person owns and `hq`'s login does not is pushed to the login's fork, and its pull request comes from there. GitHub runs a fork's checks with no secrets, so a workflow change is checked before the judge or his card, as all other work is. Left: a fork's pull request checked on ripper, in smantic/hq and in smantic/homelab once its fork pull request setting is on.
 
 ### Smaller pieces
 
@@ -606,6 +608,8 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - His "Pick details, ask me what matters" covers a worker's questions too, since the card asked whether the orchestrator should ask him only important decisions.
 - His quoted words must name the task an answer or cancel is for when they name tasks by number. Words that name no number are not tied to a task.
 - A turn run again for one message adds each task once: the task's id comes from the message and its place in the answer, so a task worded anew keeps its first words.
+- An organization's repository is never forked, as its code is not `smantic-factory`'s to copy, so work there that changes a hidden file still reaches him before GitHub's checks. A repository the login owns is not forked either.
+- `hq` makes the fork itself, through GitHub, when the login has none.
 
 ## Risks
 
