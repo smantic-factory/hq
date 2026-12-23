@@ -15,6 +15,22 @@ Many tasks run side by side in this repository, and nearly all of them edit thes
 - A new decision of Tyler's goes at the end of the list under its date, and a new date line goes at the end of "Decided by Tyler".
 - `.gitattributes` merges both files with git's union driver, so lines two tasks add at the same place are both kept. It also keeps both versions of a line two tasks each changed. After merging the main branch, read the merged diff of both files and remove a line that is now there twice, or in an old and a new version.
 
+## Where code and tests go
+
+Tasks that run side by side conflicted when they added to the same place: new tests at the end of `hq_test.go`, cases in its fake `gh`, and code in the same function or the same `const` block of `hq.go`. Each subject now has its own file, and its tests the matching `_test.go`:
+
+- `hq.go`: flags, start-up, the server, restarts, the task queue and the constants several files share.
+- `job.go`: the `job` type, what every part of a step reads, and the orchestrator's turns for a task.
+- `git.go`: git and gh for a task: fetch, merge without a checkout, push and the pull request.
+- `turn.go`: a worker's turn: the branch and clone, the checklist, the session, budgets and shares.
+- `clarify.go`: the read of a task before its worker starts, and the choices it leaves to the user.
+- `card.go`: a card and its answer: questions, reviews, moves, closing a task and tasks that unblock work.
+- `merge.go`: checking work and merging it: the CI script, checks, the judge, conflicts and GitHub's merge.
+- `run.go`: running `claude` and commands on a machine, through a runner, with retries and usage limits.
+- `http.go`, `terminal.go` and `store.go`: the pages and endpoints, the terminal UI and the store.
+
+A new test goes in the test file of the code file it tests, after the test closest to it in subject, never at the end of the file. A new constant or variable goes next to its only user, in that user's file. The shared `const` block in `hq.go` holds only constants used in more than one file. A new subcommand in the fake `gh` in `hq_test.go` is a case of its own, in name order. A new file, code or test, needs a subject none of these covers.
+
 ## Design
 
 - The best design has the fewest new parts that fully solve the task. Before adding a type, function, file, flag or service, find the closest existing one and change it. A new part needs a second caller. Code with one caller is written inline.
