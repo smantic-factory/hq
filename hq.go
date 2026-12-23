@@ -3238,9 +3238,8 @@ func (m *merge) files(ctx context.Context) string {
 	// Each change is two fields: the old and new file modes with the kind of change, then the path as it is on disk.
 	changed := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
 	for at := 0; at < len(changed); at += 2 {
-		// The user's Accept covers the files it showed them. A file the worker's resolution of a conflict since left
-		// alone is as they accepted it, with only what the repository's branch brought, so it is not theirs to read again.
-		// A link or a program is held for what it is, not where it is, so it is asked of them again whatever the change.
+		// A file the worker's resolution of a conflict left alone is as the user accepted it, with only what the
+		// repository's branch brought. A link or a program is held for what it is, so it is asked of them again.
 		accepted := m.at.Accepted != "" && !slices.Contains(m.touched, changed[min(at+1, len(changed)-1)])
 		// Each folder above the file is asked of the disk, which knows two spellings of one folder where a comparison of
 		// names does not.
