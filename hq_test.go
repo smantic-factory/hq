@@ -587,17 +587,22 @@ func github(t *testing.T, bare string) {
 		"at="+bare+"/gh\n"+
 		`echo "$*" >> "$at.calls"`+"\n"+
 		`echo "$GH_TOKEN" > "$at.token"`+"\n"+
+		// A pull request is named by its branch, owner:branch from a fork, or by the number gh.number.<number> maps.
+		`task() { case "$1" in *hq/*) echo "${1#*hq/}" ;; *) cat "$at.number.$1" ;; esac; }`+"\n"+
 		`case "$1 $2" in`+"\n"+
 		// gh.state.<task id> is the state of that task's pull request, which a merge marks merged.
 		// gh.mergeable is whether GitHub would merge the pull request, as pr view prints it.
-		`"pr view") case "$*" in *mergeable*) cat "$at.mergeable" 2>/dev/null || echo "MERGEABLE CLEAN" ;; *) cat "$at.state.${3#hq/}" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;; esac ;;`+"\n"+
+		`"pr view") case "$*" in *mergeable*) cat "$at.mergeable" 2>/dev/null || echo "MERGEABLE CLEAN" ;; *) cat "$at.state.$(task "$3")" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;; esac ;;`+"\n"+
 		// A reopened pull request has its runs started, as GitHub starts them.
 		`"pr reopen") echo 7 > "$at.runs" ;;`+"\n"+
-		// gh.required lists the checks the branch's protection requires.
-		`"api "*) case "$2" in */rules/*) ;; */branches/*) cat "$at.required" 2>/dev/null || : ;; esac ;;`+"\n"+
+		// gh.required lists the checks the branch's protection requires, gh.repo is the repository's owner type and whether
+		// the login is its admin, as hq asks it, and gh.fork the name of the login's fork.
+		`"api "*) case "$2" in */rules/*) ;; */branches/*) cat "$at.required" 2>/dev/null || : ;; */forks) cat "$at.fork" ;; repos/*) cat "$at.repo" 2>/dev/null || : ;; esac ;;`+"\n"+
 		// gh.pulls is what pr list prints of the open pull requests.
 		`"pr list") cat "$at.pulls" 2>/dev/null ;;`+"\n"+
-		`"pr create") cat > "$at.body"; echo "OPEN `+pullRequest+`" > "$at.state.${4#hq/}"; echo `+pullRequest+` ;;`+"\n"+
+		// Each pull request opened is numbered in turn, and comes from the repository its head names.
+		`"pr create") cat > "$at.body"; n=$(($(ls "$at".number.* 2>/dev/null | wc -l) + 1)); echo "${4#*hq/}" > "$at.number.$n"`+"\n"+
+		`from=acme/greet; case "$4" in *:*) from=${4%%:*}/greet ;; esac; echo "OPEN https://github.com/acme/greet/pull/$n $from" > "$at.state.${4#*hq/}"; echo https://github.com/acme/greet/pull/$n ;;`+"\n"+
 		// gh.runs lists the commit's Actions runs, 7 otherwise; gh.base is how the latest run of workflow 11 on another
 		// commit ended, with no run there unless it is given.
 		`"run list") case "$*" in *--workflow*) cat "$at.base" 2>/dev/null ;; *) cat "$at.runs" 2>/dev/null || echo 7 ;; esac ;;`+"\n"+
@@ -614,7 +619,7 @@ func github(t *testing.T, bare string) {
 		`"repo view") cat "$at.methods" 2>/dev/null || echo "true true true" ;;`+"\n"+
 		// gh.clash points main at the commit it names and fails the merge as GitHub does on a conflict; gh.refused fails it.
 		`"pr merge") if [ -f "$at.clash" ]; then git --git-dir="`+bare+`" update-ref refs/heads/main "$(cat "$at.clash")"; rm "$at.clash"; echo "X Pull request acme/greet#1 is not mergeable: the merge commit cannot be cleanly created." >&2; exit 1; fi`+"\n"+
-		`if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.${3#hq/}" ;;`+"\n"+
+		`if [ -f "$at.refused" ]; then cat "$at.refused" >&2; exit 1; fi; echo "MERGED `+pullRequest+`" > "$at.state.$(task "$3")" ;;`+"\n"+
 		"esac\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
@@ -1961,6 +1966,72 @@ func TestWorkTheOrchestratorCannotVouchForGoesToTheUserUnjudged(t *testing.T) {
 			assert.Contains(t, queue, test.detail)
 			assert.NotContains(t, calls(t, bare), "pr merge")
 			assert.Empty(t, turns)
+		})
+	}
+}
+
+func TestWorkIsPushedWhereItsPullRequestComesFrom(t *testing.T) {
+	const held = "Not merged: .github/workflows/lint.yml is a hidden file or in a hidden directory, where CI workflows live, and those are not pushed unread"
+	for _, test := range []struct {
+		name string
+		// repository is the owner's type and whether hq's login administers it, as GitHub answers; open is whether the
+		// task's pull request is already open from the repository itself.
+		repository string
+		open       bool
+		card       string
+		forked     bool
+	}{
+		// GitHub runs a fork's checks with no secrets and a read-only token, so the workflow is checked before its card.
+		{"PersonsRepositoryTheLoginDoesNotOwn", "User false", false, "Not merged: .github/workflows/lint.yml is a link, a program, a hidden file, your principles or your goals, and those merge only with you.", true},
+		{"PullRequestAlreadyOpenFromTheRepository", "User false", true, held, false},
+		// An organization's code is not the login's to copy, and the owner's own login has no fork.
+		{"OrganizationsRepository", "Organization false", false, held, false},
+		{"RepositoryTheLoginOwns", "User true", false, held, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turns := agents(t)
+			repo, bare := hub(t)
+			// hq's login is factory, whose fork git reaches in a bare repository on disk.
+			fork := t.TempDir()
+			require.NoError(t, exec.Command("git", "init", "-q", "--bare", fork).Run())
+			require.NoError(t, exec.Command("git", "-C", repo, "config", "url."+fork+".insteadOf", "git@github.com:factory/greet.git").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.repo"), []byte(test.repository+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.fork"), []byte("factory/greet\n"), 0o600))
+			started := start(t, t.TempDir(), t.TempDir())
+			cookie := pair(t, started)
+			id := assign(t, started, cookie, greetingTask, repo)
+			if test.open {
+				require.NoError(t, os.WriteFile(filepath.Join(bare, "gh.state."+id), []byte("OPEN "+pullRequest+" acme/greet\n"), 0o600))
+			}
+			worker := begin(t, turns, id)
+			commit(t, worker.dir, ".github/workflows/lint.yml", "on: pull_request\n")
+			made, err := exec.Command("git", "-C", worker.dir, "rev-parse", "HEAD").Output()
+			require.NoError(t, err)
+
+			worker.print <- typed(greetingDone)
+
+			review := waitForCard(t, started, cookie, test.card)
+			log := calls(t, bare)
+			assert.NotContains(t, log, "pr merge")
+			assert.Error(t, exec.Command("git", "-C", bare, "rev-parse", "--verify", "-q", "refs/heads/hq/"+id).Run())
+			pushed, err := exec.Command("git", "-C", fork, "rev-parse", "--verify", "-q", "refs/heads/hq/"+id).Output()
+			assert.Empty(t, turns)
+			if !test.forked {
+				require.Error(t, err)
+				assert.NotContains(t, log, "/forks")
+				assert.NotContains(t, log, "run watch")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, string(made), string(pushed))
+			assert.Contains(t, log, "pr create --head factory:hq/"+id+" --base main --title "+id+" --body-file - --repo acme/greet\n")
+			assert.Contains(t, log, "run watch 7 --repo acme/greet\n")
+
+			// The user's Accept merges the pull request from the fork.
+			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {review}, "q0": {"Accept"}}).status)
+			require.Eventually(t, func() bool {
+				return strings.Contains(calls(t, bare), "pr merge factory:hq/"+id+" --merge --match-head-commit "+strings.TrimSpace(string(made))+" --repo acme/greet\n")
+			}, patience, tick)
 		})
 	}
 }
@@ -5316,7 +5387,7 @@ func TestTaskOnGitHubIsNamedByItsOwnerAndRepository(t *testing.T) {
 	// gh lists the same repository among the user's own. It is offered once, by the folder its task used.
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+
-		`case "$1 $2" in "api --cache") printf 'acme/greet\nacme/shop\n' ;; esac`+"\n"), 0o700))
+		`case "$1 $2" in "api --cache") printf 'acme/greet false\nacme/shop false\n' ;; esac`+"\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)

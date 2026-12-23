@@ -127,6 +127,8 @@ const (
 	unknownLimit = 10
 	// ciScript is the script that runs a repository's CI. hq runs it on the worker's commit before GitHub's checks.
 	ciScript = ".github/scripts/ci"
+	// origin is the remote a task's repository is cloned from, and opened the state gh gives an open pull request.
+	origin, opened = "origin", "OPEN"
 	// A network that drops for a moment is back within seconds. One still down after a minute is the user's to hear of.
 	reconnect = 2 * time.Second
 	outage    = time.Minute
@@ -1253,8 +1255,9 @@ type job struct {
 	site *server
 	task entry
 	at   position
-	// tree is the task's worktree, hosted its repository on GitHub or empty.
-	tree, hosted string
+	// tree is the task's worktree, hosted its repository on GitHub or empty, and label its pull request's branch as gh
+	// names it: owner:branch when it comes from a fork.
+	tree, hosted, label string
 	// wrote is what the user wrote for the task in their own words, and brief the head of each prompt that says so.
 	wrote, brief string
 	// lineage is the task and each it was moved from, whose answers are its own too.
@@ -1274,7 +1277,7 @@ func onGitHub(address string) string {
 
 // job works out what one step needs of a task: its worktree, its repository on GitHub, and what the user wrote for it.
 func (s *server) job(ctx context.Context, task entry, at position) *job {
-	work := &job{site: s, task: task, at: at, tree: filepath.Join(s.trees, task.ID)}
+	work := &job{site: s, task: task, at: at, tree: filepath.Join(s.trees, task.ID), label: "hq/" + task.ID}
 	// hq's store is not on another machine. There the worktree goes beside the repository, in a folder named after it.
 	if task.Machine != "" {
 		work.tree = filepath.Join(task.Dir+".hq", task.ID)
@@ -1450,16 +1453,22 @@ func (j *job) gh(ctx context.Context, limit time.Duration, input string, args ..
 	return j.limited(ctx, limit, j.task.Machine, j.task.Dir, input, "gh", args...)
 }
 
-// pull is the state of the task's pull request and its address, such as "OPEN https://...". Empty when there is none.
+// pull is the state of the task's pull request, its address and the repository it comes from, such as
+// "OPEN https://... owner/name". Empty when there is none. Its number names it once known: a fork's branch may not be.
 func (j *job) pull(ctx context.Context) string {
+	named := j.label
+	if j.task.Pull != 0 {
+		named = strconv.Itoa(j.task.Pull)
+	}
 	state, _ := j.gh(
-		ctx, gitTimeout, "", "pr", "view", "hq/"+j.task.ID, "--json", "state,url", "--jq", `.state+" "+.url`,
+		ctx, gitTimeout, "", "pr", "view", named, "--json", "state,url,headRepository,headRepositoryOwner",
+		"--jq", `.state+" "+.url+" "+.headRepositoryOwner.login+"/"+.headRepository.name`,
 	)
 	return state
 }
 
-// publish pushes commit to the task's own branch on origin, and for GitHub opens its pull request if none is open. It
-// returns the worker's changes and the pull request's address. A hidden file is pushed only once the user accepted it.
+// publish pushes commit to the task's own branch, and for GitHub opens its pull request if none is open. It returns the
+// worker's changes and the pull request's address. A hidden file goes to origin itself only once the user accepted it.
 func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, string, error) {
 	// The oldest entry in the branch's own log is the commit the worktree was made from. All above it is the worker's.
 	made, err := j.git(ctx, j.task.Dir, "reflog", "show", "--format=%H", "hq/"+j.task.ID)
@@ -1498,8 +1507,13 @@ func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, 
 		}
 		shown, _ = j.git(ctx, j.task.Dir, "diff", "--stat", fork, commit)
 	}
-	if err == nil && !hidden {
-		// A pushed workflow can run on the host with the repository's secrets before anyone has read it.
+	// The pull request's state and address, and the remote its branch is pushed to.
+	var state, link, target string
+	if err == nil {
+		state, link, target, err = j.destination(ctx)
+	}
+	if err == nil && !hidden && target == origin {
+		// A workflow pushed to the repository itself can run with its secrets before anyone has read it.
 		var touched string
 		touched, err = j.git(ctx, j.task.Dir, "diff", "--name-only", "--no-renames", "-z", fork, commit)
 		if err == nil {
@@ -1516,13 +1530,12 @@ func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, 
 	if err == nil {
 		// One branch and nothing else: forced, since a worker may amend a pushed commit, and without the tags the
 		// user's settings might add.
-		_, err = j.git(ctx, j.task.Dir, "push", "--no-follow-tags", "origin", "+"+commit+":refs/heads/hq/"+j.task.ID)
+		_, err = j.git(ctx, j.task.Dir, "push", "--no-follow-tags", target, "+"+commit+":refs/heads/hq/"+j.task.ID)
 	}
 	if err != nil || j.hosted == "" {
 		return shown, "", err
 	}
-	state, link, _ := strings.Cut(j.pull(ctx), " ")
-	if state != "OPEN" {
+	if state != opened {
 		var branch string
 		branch, err = j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
 		if err != nil {
@@ -1531,16 +1544,62 @@ func (j *job) publish(ctx context.Context, commit string, hidden bool) (string, 
 		// The body goes on stdin: what the user wrote can be longer than one argument may be.
 		link, err = j.gh(
 			ctx, gitTimeout, j.task.Subject,
-			"pr", "create", "--head", "hq/"+j.task.ID, "--base", branch, "--title", j.task.ID, "--body-file", "-",
+			"pr", "create", "--head", j.label, "--base", branch, "--title", j.task.ID, "--body-file", "-",
 		)
 		link = link[strings.LastIndex(link, "\n")+1:]
 	}
 	// The Tasks page names the task's pull request by its number, the last part of its address.
 	number, unread := strconv.Atoi(link[strings.LastIndex(link, "/")+1:])
 	if err == nil && unread == nil {
+		j.task.Pull = number
 		j.site.amend(j.task.ID, func(stored *entry) { stored.Pull = number })
 	}
 	return shown, link, err
+}
+
+// destination is the remote the task's branch goes to, with its pull request's state and address. A new one comes from
+// the login's fork of a person's repository it does not own, as GitHub checks a fork with no secrets.
+func (j *job) destination(ctx context.Context) (string, string, string, error) {
+	if j.hosted == "" {
+		return "", "", origin, nil
+	}
+	state, rest, _ := strings.Cut(j.pull(ctx), " ")
+	link, from, _ := strings.Cut(rest, " ")
+	if state != opened {
+		owned, err := j.gh(
+			ctx, gitTimeout, "", "api", "repos/"+j.hosted, "--jq", `.owner.type+" "+(.permissions.admin|tostring)`,
+		)
+		from = j.hosted
+		if err == nil && owned == "User false" {
+			from, err = j.gh(ctx, gitTimeout, "", "api", "repos/"+j.hosted+"/forks", "--method", "POST", "--jq", ".full_name")
+		}
+		if err != nil {
+			return "", "", "", fmt.Errorf("find where to push the work on GitHub: %w", err)
+		}
+	}
+	if from == j.hosted {
+		return state, link, origin, nil
+	}
+	address, err := j.git(ctx, j.task.Dir, "config", "--get", "remote.origin.url")
+	address = strings.Replace(address, j.hosted, from, 1)
+	owner, _, _ := strings.Cut(from, "/")
+	j.label = owner + ":hq/" + j.task.ID
+	// GitHub makes a fork a while after it is asked for, so the branch is pushed once git can reach the fork.
+	for since := time.Now(); err == nil; {
+		_, unreached := j.git(ctx, j.task.Dir, "ls-remote", address, "HEAD")
+		switch {
+		case unreached == nil:
+			return state, link, address, nil
+		case time.Since(since) > gitTimeout:
+			return "", "", "", fmt.Errorf("reach the fork %s: %w", from, unreached)
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(startPoll):
+		}
+	}
+	return "", "", "", err
 }
 
 // list writes the task's checklist from what the user wrote and says whether it did. A turn that fails or gives none
@@ -1778,7 +1837,7 @@ func (j *job) clarify(ctx context.Context) (position, bool, error) {
 func (j *job) landed(ctx context.Context) string {
 	branch := "HEAD"
 	if j.hosted != "" {
-		_, _ = j.git(ctx, j.task.Dir, "fetch", "-q", "origin")
+		_, _ = j.git(ctx, j.task.Dir, "fetch", "-q", origin)
 		named, err := j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
 		if err == nil {
 			branch = "origin/" + named
@@ -1969,7 +2028,7 @@ func (j *job) plant(ctx context.Context) error {
 	from := []string{}
 	if j.hosted != "" {
 		branch, detached := j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
-		_, unfetched := j.git(ctx, j.task.Dir, "fetch", "-q", "origin")
+		_, unfetched := j.git(ctx, j.task.Dir, "fetch", "-q", origin)
 		if detached != nil {
 			detached = errors.New("the repository is not on a branch")
 		}
@@ -2195,8 +2254,8 @@ func (j *job) submit(ctx context.Context, run result, failed error) position {
 		next.Kind, next.Options, next.Artifacts = decision, run.Options, run.Artifacts
 		// A question links the task's own pull request while that is open, so earlier work can be read beside it.
 		if j.hosted != "" {
-			if state, link, _ := strings.Cut(j.pull(ctx), " "); state == "OPEN" {
-				next.Link = link
+			if pull := strings.Fields(j.pull(ctx)); len(pull) > 1 && pull[0] == opened {
+				next.Link = pull[1]
 			}
 		}
 	// Accept is offered only for work the worker itself calls finished.
@@ -2206,7 +2265,7 @@ func (j *job) submit(ctx context.Context, run result, failed error) position {
 	}
 	// Finished work goes to the task's own branch on origin, where it can be read and reviewed. A worker cannot push;
 	// hq does.
-	_, missing := j.git(ctx, j.task.Dir, "remote", "get-url", "origin")
+	_, missing := j.git(ctx, j.task.Dir, "remote", "get-url", origin)
 	if next.Kind == review && missing == nil {
 		// Shown is the list of files the card gives, and Unpushed why the work is not on origin to be read, which the card or
 		// the log entry says.
@@ -2354,7 +2413,7 @@ func (j *job) listen(base string) chan struct{} {
 // clash merges the branch that moved into the work waiting on its card. If they conflict it leaves the merge open, logs
 // the send-back, withdraws the card and returns the worker's next turn, with true. Otherwise the card stays.
 func (j *job) clash(ctx context.Context, base string, asked entry, card *held) (position, bool) {
-	_, unfetched := j.git(ctx, j.task.Dir, "fetch", "-q", "origin")
+	_, unfetched := j.git(ctx, j.task.Dir, "fetch", "-q", origin)
 	head, lost := j.git(ctx, j.task.Dir, "rev-parse", "refs/remotes/origin/"+base)
 	before, gone := j.fetch(ctx)
 	if errors.Join(unfetched, lost, gone) != nil {
@@ -2925,7 +2984,7 @@ func (m *merge) pass(ctx context.Context) string {
 	// never cut off by a cancel.
 	printed, err := m.gh(
 		context.WithoutCancel(ctx), gitTimeout, "",
-		"pr", "merge", "hq/"+m.task.ID, method, "--match-head-commit", m.tip,
+		"pr", "merge", m.label, method, "--match-head-commit", m.tip,
 	)
 	if err != nil && !strings.HasPrefix(m.pull(ctx), "MERGED ") {
 		if m.at.By == orchestrator {
@@ -3004,7 +3063,7 @@ func (m *merge) locate(ctx context.Context) string {
 	// One that holds more lands the work in the checkout alone: commits the user has not pushed are theirs to publish.
 	m.target, m.pushing = "", false
 	if err == nil && detached == nil && m.hosted == "" {
-		m.target, _ = m.git(ctx, m.task.Dir, "remote", "get-url", "--push", "origin")
+		m.target, _ = m.git(ctx, m.task.Dir, "remote", "get-url", "--push", origin)
 		_, unread := m.git(ctx, m.task.Dir, "fetch", m.target, m.branch)
 		if m.target != "" && unread == nil {
 			theirs, _ := m.git(ctx, m.task.Dir, "rev-parse", "FETCH_HEAD")
@@ -3017,7 +3076,7 @@ func (m *merge) locate(ctx context.Context) string {
 	m.head, lost = m.git(ctx, m.task.Dir, "rev-parse", "HEAD")
 	// Work for GitHub lands on origin's branch, so that is what goes into it, as origin has it now.
 	if m.hosted != "" && detached == nil {
-		_, unfetched := m.git(ctx, m.task.Dir, "fetch", "-q", "origin")
+		_, unfetched := m.git(ctx, m.task.Dir, "fetch", "-q", origin)
 		m.head, lost = m.git(
 			ctx, m.task.Dir, "rev-parse", "refs/remotes/origin/"+strings.TrimPrefix(m.branch, "refs/heads/"),
 		)
@@ -3394,7 +3453,7 @@ func (m *merge) checks(ctx context.Context, pushed string) string {
 	}
 	// The merge lands on origin's branch as it is then. One that moved since the work was merged with it has not been
 	// checked with the work.
-	listed, err := m.git(ctx, m.task.Dir, "ls-remote", "origin", m.branch)
+	listed, err := m.git(ctx, m.task.Dir, "ls-remote", origin, m.branch)
 	if err == nil && !strings.HasPrefix(listed, m.head+"\t") {
 		return m.overtaken()
 	}
@@ -3436,9 +3495,9 @@ func (m *merge) started(ctx context.Context, pushed string, required []string) (
 				", even after hq closed and reopened it to start them.")
 		case waited > startWait && !reopened:
 			// GitHub runs a pull request's workflows again when it is reopened.
-			_, err = m.reach(ctx, gitTimeout, "pr", "close", "hq/"+m.task.ID)
+			_, err = m.reach(ctx, gitTimeout, "pr", "close", m.label)
 			if err == nil {
-				_, err = m.reach(ctx, gitTimeout, "pr", "reopen", "hq/"+m.task.ID)
+				_, err = m.reach(ctx, gitTimeout, "pr", "reopen", m.label)
 			}
 			reopened = true
 		}
@@ -3533,7 +3592,7 @@ func (m *merge) mergeable(ctx context.Context) string {
 		}
 		var err error
 		state, err = m.reach(
-			ctx, gitTimeout, "pr", "view", "hq/"+m.task.ID, "--json", "mergeable,mergeStateStatus",
+			ctx, gitTimeout, "pr", "view", m.label, "--json", "mergeable,mergeStateStatus",
 			"--jq", `.mergeable + " " + .mergeStateStatus`,
 		)
 		if err != nil {

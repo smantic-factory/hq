@@ -2796,19 +2796,19 @@ func TestTasksPagePicksARepositoryFromAListOrTakesAnother(t *testing.T) {
 func TestTasksPageOffersTheGitHubRepositoriesItsLoginWorksInAndClonesOneWhenPicked(t *testing.T) {
 	turns := agents(t)
 	source, bin, store := repository(t), t.TempDir(), t.TempDir()
-	// The fake gh's login owns acme/greet and is a collaborator on acme/shop, as a machine account is on its owner's
-	// repositories. It lists them as GitHub does by affiliation, clones any from source, and logs each call to gh.calls.
+	// The fake gh's login owns acme/greet and factory/shop, its fork of acme/shop, which it is a collaborator on. It lists
+	// them by affiliation with whether each is a fork, as GitHub does, clones from source and logs to gh.calls.
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+
 		`echo "$*" >> "$0.calls"`+"\n"+
 		`case "$1 $2" in`+"\n"+
-		`"api --cache") case "$*" in *affiliation=*owner*) echo acme/greet ;; esac`+"\n"+
-		`  case "$*" in *affiliation=*collaborator*) echo acme/shop ;; esac ;;`+"\n"+
+		`"api --cache") case "$*" in *affiliation=*owner*) printf 'acme/greet false\nfactory/shop true\n' ;; esac`+"\n"+
+		`  case "$*" in *affiliation=*collaborator*) echo acme/shop false ;; esac ;;`+"\n"+
 		`"repo clone") git clone -q `+source+` "$4" ;;`+"\n"+
 		"esac\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	started := start(t, store, t.TempDir())
 	cookie := pair(t, started)
-	// With no task yet, the list holds the repositories on GitHub alone.
+	// With no task yet, the list holds the repositories on GitHub alone, less the fork, which holds work hq pushes.
 	assert.Contains(t, page(started, cookie, "/tasks").body, `<select name="dir" aria-label="Repository"><optgroup label="On GitHub"><option value="acme/greet">acme/greet</option><option value="acme/shop">acme/shop</option></optgroup><option value="(another)">Another repository…</option></select>`)
 
 	clone := filepath.Join(store, "repos", "acme", "greet")
