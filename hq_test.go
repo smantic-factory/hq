@@ -3457,7 +3457,8 @@ func TestOrchestratorsOwnWordingOfATaskIsNotTheUsersWords(t *testing.T) {
 	finishing.print <- typed(greetingDone)
 	judge := next(t, turns)
 	assert.True(t, strings.HasPrefix(judge.stdin, "What the user wrote:\nAlso end the greeting with punctuation\n\n"+
-		"The task the orchestrator made from it:\nEnd the greeting with an exclamation mark\n\nThe diff, between two lines that read "))
+		"The task the orchestrator made from it:\nEnd the greeting with an exclamation mark\n\n"+
+		"Principles the user has stated:\n- "+periodRule+"\n\nThe diff, between two lines that read "))
 	assert.Contains(t, judge.stdin, "\ndiff --git a/greet.go b/greet.go\n")
 	judge.print <- typed(passed)
 	require.Eventually(t, func() bool { return strings.Contains(calls(t, bare), "pr merge ") }, patience, tick)
@@ -3803,6 +3804,48 @@ func TestWorkTheJudgeTurnsDownAgainAfterTheWorkerChangedItGoesBackToTheWorker(t 
 	assert.Contains(t, third.flags, "--resume\n"+id+"\n")
 	assert.True(t, strings.HasPrefix(third.stdin, "hq checked your work and did not accept it. Put this right, then report again.\n\nNot merged. The judge: greet.go also exports a new constant."))
 	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+}
+
+func TestJudgeHoldsWorkToTheUsersPrinciples(t *testing.T) {
+	turns := agents(t)
+	repo, _ := hub(t)
+	store := t.TempDir()
+	started := start(t, store, t.TempDir())
+	cookie := pair(t, started)
+	const document = "# Commandments\n\nEnd every sentence a program prints with a period,\nnever an exclamation mark."
+	require.NoError(t, os.WriteFile(filepath.Join(store, "principles", "COMMANDMENTS.md"), []byte(document+"\n"), 0o600))
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greet.go", greetingCode)
+	worker.print <- typed(greetingDone)
+
+	judge := next(t, turns)
+	assert.Contains(t, judge.stdin, "\nPrinciples the user has stated:\n"+document+"\n")
+	// Work that breaks a principle does not meet what was asked, so it goes back to its worker.
+	judge.print <- typed(`{"meets":false,"nothing_extra":true,"low_risk":true,"certain":true,"why":"greet.go ends the greeting with an exclamation mark, which a principle rules out."}`)
+
+	again := next(t, turns)
+	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
+	assert.True(t, strings.HasPrefix(again.stdin, "hq checked your work and did not accept it. Put this right, then report again.\n\nNot merged. The judge: greet.go ends the greeting with an exclamation mark, which a principle rules out."))
+	assert.NotContains(t, page(started, cookie, "/").body, "<article ")
+}
+
+func TestWorkWhosePrinciplesHqCannotReadGoesToTheUser(t *testing.T) {
+	turns := agents(t)
+	repo, _ := hub(t)
+	store := t.TempDir()
+	started := start(t, store, t.TempDir())
+	cookie := pair(t, started)
+	id := assign(t, started, cookie, greetingTask, repo)
+	worker := begin(t, turns, id)
+	commit(t, worker.dir, "greet.go", greetingCode)
+	// A document of principles that cannot be read, here a folder in its place, leaves the judge nothing to hold work to.
+	require.NoError(t, os.Mkdir(filepath.Join(store, "principles", "COMMANDMENTS.md"), 0o700))
+
+	worker.print <- typed(greetingDone)
+
+	waitForCard(t, started, cookie, "Not merged: hq could not read your principles, so the judge could not hold the work to them")
+	assert.Empty(t, turns)
 }
 
 func TestJudgeLookingAgainIsShownItsEarlierReasonAndWhatChanged(t *testing.T) {
