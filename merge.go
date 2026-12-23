@@ -104,8 +104,10 @@ type merge struct {
 	own string
 	// judged is the digest of the diff the judge passed, and reason what it said of it.
 	judged, reason string
-	// resolved is how the worker resolved the conflicts after the user's Accept, the diff the judge then reads.
+	// resolved is how the worker resolved the conflicts after the user's Accept, the diff the judge then reads, and
+	// touched the files that resolution changed.
 	resolved string
+	touched  []string
 	// ran is what the card says of hq's run of the repository's CI script on the worker's commit.
 	ran string
 }
@@ -342,7 +344,7 @@ func (m *merge) combine(ctx context.Context) string {
 // resolution reads how the worker resolved the conflicts hq sent the user's accepted work back for: the diff from git's
 // merge of that work, each conflict marked, to what would land. It returns why the user is asked again instead.
 func (m *merge) resolution(ctx context.Context) string {
-	m.resolved = ""
+	m.resolved, m.touched = "", nil
 	if m.at.Accepted == "" {
 		return ""
 	}
@@ -360,6 +362,9 @@ func (m *merge) resolution(ctx context.Context) string {
 	}
 	extra := ""
 	for _, path := range strings.Split(changed, "\n") {
+		if path != "" {
+			m.touched = append(m.touched, path)
+		}
 		if path != "" && !slices.Contains(m.at.Conflicts, path) {
 			extra += "\n" + path
 		}
@@ -425,11 +430,14 @@ func (m *merge) files(ctx context.Context) string {
 	// Each change is two fields: the old and new file modes with the kind of change, then the path as it is on disk.
 	changed := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
 	for at := 0; at < len(changed); at += 2 {
+		// A file the worker's resolution of a conflict left alone is as the user accepted it, with only what the
+		// repository's branch brought. A link or a program is held for what it is, so it is asked of them again.
+		accepted := m.at.Accepted != "" && !slices.Contains(m.touched, changed[min(at+1, len(changed)-1)])
 		// Each folder above the file is asked of the disk, which knows two spellings of one folder where a comparison of
 		// names does not.
 		for dir := filepath.Dir(filepath.Join(top, changed[min(at+1, len(changed)-1)])); ; dir = filepath.Dir(dir) {
 			above, err := os.Stat(dir)
-			if err == nil && os.SameFile(above, shared) || err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err == nil && os.SameFile(above, shared) && !accepted || err != nil && !errors.Is(err, os.ErrNotExist) {
 				m.at.Cause = heldByRule
 				return "Not merged: " + changed[min(at+1, len(changed)-1)] +
 					" is in the folder your principles are kept in, and they change only with you."
@@ -443,11 +451,11 @@ func (m *merge) files(ctx context.Context) string {
 		// Mode 100644 is an ordinary file and 000000 none: a link, a program or a nested repository is something else.
 		ordinary := at+1 < len(changed) && len(modes) == 5 && (modes[0] == ":100644" || modes[0] == ":000000") &&
 			(modes[1] == "100644" || modes[1] == "000000")
-		if !ordinary || strings.EqualFold(path, goalsFile) || slices.ContainsFunc(
+		if !ordinary || !accepted && (strings.EqualFold(path, goalsFile) || slices.ContainsFunc(
 			strings.Split(strings.ToLower(path), "/"), func(part string) bool {
 				return strings.HasPrefix(part, ".") || part == strings.ToLower(commandmentsFile)
 			},
-		) {
+		)) {
 			m.at.Cause = heldByRule
 			return "Not merged: " + path +
 				" is a link, a program, a hidden file, your principles or your goals, and those merge only with you."
