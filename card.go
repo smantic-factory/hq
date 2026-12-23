@@ -1,0 +1,574 @@
+package hq
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"uuid"
+)
+
+const (
+	// answerAsk ends the prompt of the turn that answers a worker's question for the user.
+	answerAsk = "Answer the worker's question, or leave it to the user.\n"
+)
+
+// figure finds the first number in an answer that gives a task more points.
+var figure = regexp.MustCompile(`\d+(\.\d+)?`)
+
+// wait puts the result on the queue as a card and waits for what ends the wait: the user's answer, the merge of the
+// task made to unblock the work, a push to the repository's branch that conflicts with it, or the end of the task.
+func (j *job) wait(ctx context.Context, asked entry) (position, error) {
+	// Each showing of the card is a card of its own, so a tap on one from before hq restarted is refused.
+	asked.ID = uuid.New().String()
+	card := j.card(asked)
+	// Finished work on GitHub is merged with its branch each time GitHub's webhook says that branch moved, so a conflict
+	// goes back to its worker at once.
+	base := ""
+	if j.at.Kind == review && j.hosted != "" && j.at.Streak < unattended {
+		base, _ = j.git(ctx, j.task.Dir, "symbolic-ref", "-q", "--short", "HEAD")
+	}
+	pushed := j.listen(base)
+	for shown := false; ; {
+		// The channel is taken before the task is read, so a close between the two still wakes this.
+		var changed chan struct{}
+		j.site.mu.Lock()
+		fix, err := load(j.site.tasks, j.at.Waits)
+		if j.at.Waits != "" && err == nil {
+			changed = j.site.changed
+		}
+		// Work waits on a task that fixes hq's process with no card, unless that task closes unmerged. Checked under the
+		// lock that settle holds, so a canceled task never gains a card.
+		showing := !shown && (changed == nil || fix.Cause == "")
+		if showing && ctx.Err() != nil {
+			j.site.mu.Unlock()
+			return j.at, ctx.Err()
+		}
+		if showing {
+			j.site.open, shown = append(j.site.open, card), true
+		}
+		j.site.mu.Unlock()
+		// Nobody sits at a worker's terminal, so the push goes at once. One that fails still leaves the card on the queue.
+		if showing {
+			j.site.push(ctx, card.entry, cmp.Or(j.at.Summary, j.at.Report))
+		}
+		if changed != nil && !fix.Answered.IsZero() {
+			if next, goes := j.unblocked(asked, card, fix); goes {
+				return next, nil
+			}
+			j.at.Waits = ""
+			continue
+		}
+		select {
+		case <-changed:
+		case <-pushed:
+			// listen is taken before origin is fetched, so a push that lands during the fetch still wakes this.
+			pushed = j.listen(base)
+			next, sent := j.clash(ctx, base, asked, card)
+			if sent {
+				return next, nil
+			}
+		case answer, answered := <-card.done:
+			// A card that was withdrawn unanswered went with its task.
+			if !answered {
+				return j.at, context.Canceled
+			}
+			return j.follow(ctx, asked, answer), nil
+		case <-ctx.Done():
+			// The card goes with its worker, so a tap while hq stops is refused instead of logged and lost.
+			j.site.release(func(h *held) bool { return h == card })
+			return j.at, ctx.Err()
+		}
+	}
+}
+
+// unblocked is where the work goes once the task made for it has closed, with true. Merged, the work goes on as Retry
+// has it, except that work held for a fix to hq's process is sent back. Otherwise, it is left on its card.
+func (j *job) unblocked(asked entry, card *held, fix entry) (position, bool) {
+	if fix.Answer != accept {
+		return position{}, false
+	}
+	j.site.release(func(h *held) bool { return h == card })
+	switch {
+	case j.at.Kind == failure:
+		return position{Turn: j.at.Turn, Merge: j.at.Merge}, true
+	case fix.Cause == "":
+		j.at.Phase, j.at.By, j.at.Reply, j.at.Streak, j.at.Waits = settling, orchestrator, "", 0, ""
+		return j.at, true
+	}
+	// A send-back that cannot be logged is not made, and the card that was held back is shown.
+	asked.ID, asked.Answered, asked.By, asked.Cause = j.at.Asked, time.Now().UTC(), orchestrator, j.at.Cause
+	asked.Answer = "Sent back to the worker, once the task to fix hq's process had merged. " +
+		strings.TrimSuffix(strings.TrimPrefix(j.at.Turn, sentBack), debugging[j.at.Cause])
+	if write(j.site.asks, asked) != nil {
+		return position{}, false
+	}
+	j.site.amend(j.task.ID, func(stored *entry) { stored.Sent++ })
+	return position{
+		Turn: j.at.Turn, Streak: j.at.Streak, Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+	}, true
+}
+
+// card is the card the result is put to the user on: its answers under a heading, and the pictures and videos of a
+// worker's question.
+func (j *job) card(asked entry) *held {
+	labels := slices.Clone(j.at.Options)
+	if j.at.Kind == decision || j.at.Kind == review {
+		labels = append(labels, closeTask)
+	}
+	card := &held{
+		entry: asked, Link: j.at.Link, Choices: []choice{choices(j.at.Kind, labels)}, done: make(chan string, 1),
+	}
+	// A worktree on another machine is not on hq's disk to be read, and a file of any other kind is not shown.
+	for _, path := range j.at.Artifacts {
+		served, known := media[strings.ToLower(filepath.Ext(path))]
+		if known && j.task.Machine == "" && filepath.IsLocal(path) {
+			card.Artifacts = append(card.Artifacts, artifact{
+				Video: strings.HasPrefix(served, "video/"), tree: j.tree, path: path,
+			})
+		}
+	}
+	return card
+}
+
+// listen is the channel GitHub's webhook closes when base moves on the task's repository. With no base there is none.
+func (j *job) listen(base string) chan struct{} {
+	if base == "" {
+		return nil
+	}
+	j.site.mu.Lock()
+	defer j.site.mu.Unlock()
+	if j.site.pushed[j.hosted+" "+base] == nil {
+		j.site.pushed[j.hosted+" "+base] = make(chan struct{})
+	}
+	return j.site.pushed[j.hosted+" "+base]
+}
+
+// clash merges the branch that moved into the work waiting on its card. If they conflict it leaves the merge open, logs
+// the send-back, withdraws the card and returns the worker's next turn, with true. Otherwise the card stays.
+func (j *job) clash(ctx context.Context, base string, asked entry, card *held) (position, bool) {
+	_, unfetched := j.git(ctx, j.task.Dir, "fetch", "-q", origin)
+	head, lost := j.git(ctx, j.task.Dir, "rev-parse", "refs/remotes/origin/"+base)
+	before, gone := j.fetch(ctx)
+	if errors.Join(unfetched, lost, gone) != nil {
+		return position{}, false
+	}
+	// A merge that fails with no conflict is the card's to settle, and a send-back that cannot be logged is not made.
+	_, clashing, err := j.merged(ctx, before, head)
+	if err != nil || clashing == "" {
+		return position{}, false
+	}
+	// Files the worker left uncommitted would block leaving the merge open, and its card already says so.
+	dirty, unread := j.worked(ctx, "status", "--porcelain")
+	if unread != nil || dirty != "" || j.replay(ctx, head) != nil {
+		return position{}, false
+	}
+	sent := "Not merged: GitHub says the repository's branch moved, and it now changes the same lines as the work. " +
+		clashed(clashing)
+	asked.ID, asked.Answer, asked.Answered, asked.By, asked.Cause =
+		j.at.Asked, "Sent back to the worker. "+sent, time.Now().UTC(), orchestrator, conflicted
+	if write(j.site.asks, asked) != nil {
+		_, _ = j.worked(context.WithoutCancel(ctx), "merge", "--abort")
+		return position{}, false
+	}
+	j.site.release(func(h *held) bool { return h == card })
+	j.site.amend(j.task.ID, func(stored *entry) { stored.Sent++ })
+	return position{
+		Turn:   sentBack + sent + conflictAdvice,
+		Streak: j.at.Streak + 1, Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+	}, true
+}
+
+// follow is where the task goes on the user's answer to its card: the settling of that answer, the worker's next turn
+// for a task they approved, or the end of one they canceled.
+func (j *job) follow(ctx context.Context, asked entry, answer string) position {
+	// Only the time the card was up counts: a restart shows it anew, and the time before is lost.
+	j.site.amend(j.task.ID, func(stored *entry) { stored.Waited += time.Since(asked.Created) })
+	// Closed from the card, the task is canceled as from the Tasks page, with no worker turn and no checklist.
+	does, method, change := asks(answer)
+	if does == closeTask || j.at.Kind == approval && answer == cancel {
+		_ = j.site.settle(j.task.ID, canceled, device)
+		return position{Done: true}
+	}
+	// Words that ask to merge on a review are Accept, by the method they name. Words that ask for a change first send the
+	// worker that change alone, and its work merges once it passes the judge and the checks, with no card.
+	if j.at.Kind == review {
+		j.at.Merge = ""
+		if does == accept {
+			j.at.Merge, answer = cmp.Or(method, accept), cmp.Or(change, accept)
+		}
+	}
+	// Points given to a task that has used its budget are added to what it has used, and the same turn runs again.
+	// Other words are the worker's next turn, which waits for points.
+	if j.at.Cause == exhausted {
+		points, err := strconv.ParseFloat(figure.FindString(answer), 64)
+		if err == nil && points > 0 {
+			j.site.amend(j.task.ID, func(stored *entry) { stored.Budget = max(stored.Budget, stored.Total) + points })
+			answer = retry
+		}
+	}
+	// Retry on a review has the orchestrator check the same work again, with no turn of the worker's.
+	if j.at.Kind == review && answer == retry {
+		j.at.Phase, j.at.By, j.at.Reply, j.at.Streak = settling, orchestrator, "", 0
+		return j.at
+	}
+	// Approved, the task goes on to its worker like one from the form. Words the user typed are added as changes they
+	// asked for.
+	if j.at.Kind == approval {
+		j.site.amend(j.task.ID, func(stored *entry) {
+			stored.Pending = false
+			if answer != approve {
+				stored.Subject += changesAsked + answer
+			}
+		})
+		j.site.mu.Lock()
+		j.site.hand()
+		j.site.mu.Unlock()
+		return position{Turn: j.at.Turn}
+	}
+	// A move adds the same task, with the answers in its text, in the other directory, where it waits for the user's
+	// approval. This one then closes.
+	if j.at.Kind == decision && j.at.Move != "" && answer == moveTo+j.at.Move {
+		err := j.site.add(ctx, entry{
+			ID: uuid.New().String(), Subject: j.task.Subject, Dir: j.at.Move, Model: j.task.Model, Session: j.task.Session,
+			Moved: j.task.ID, Pending: true, Budget: j.task.Budget, Total: j.task.Total,
+		})
+		if err != nil {
+			j.at.Note = "Not moved: " + err.Error()
+			return j.at
+		}
+		_ = j.site.settle(j.task.ID, canceled, device)
+		return position{Done: true}
+	}
+	// Changes the user asks for on a review, and their answer to the worker's question, become part of the task, which
+	// the judge and a fresh worker read.
+	added := ""
+	switch {
+	case j.at.Kind == review && answer != accept:
+		added = changesAsked + answer
+	case j.at.Kind == decision:
+		added = decided + answer
+	}
+	if added != "" {
+		j.site.amend(j.task.ID, func(stored *entry) { stored.Subject += added })
+	}
+	j.at.Phase, j.at.By, j.at.Reply, j.at.Streak = settling, device, answer, 0
+	return j.at
+}
+
+// phrase is fixed words a typed answer is read by: Close task or Accept, and gh's flag for the merge method they name.
+// Words that ask for neither, such as "rebase", bring the work up to date with its branch, as every merge does.
+type phrase struct{ words, does, method string }
+
+// phrases are the fixed words typed answers are read by, longest first, so "squash and merge" is read before "merge".
+var phrases = func() []phrase {
+	list := make([]phrase, 0, 128)
+	for _, words := range []string{
+		"close task", "close the task", "close this task", "cancel task", "cancel the task", "cancel this task",
+	} {
+		list = append(list, phrase{words, closeTask, ""})
+	}
+	for _, verb := range []phrase{
+		{"merge", accept, ""}, {"accept", accept, ""}, {"accept and merge", accept, ""}, {"approve", accept, ""},
+		{"squash and merge", accept, squash}, {"squash merge", accept, squash},
+		{"rebase and merge", accept, "--rebase"}, {"rebase", "", ""},
+	} {
+		for _, object := range []string{
+			"", " it", " this", " the pr", " this pr", " the pull request", " this pull request", " the work", " the fix",
+			" the change", " the changes",
+		} {
+			list = append(list, phrase{verb.words + object, verb.does, verb.method})
+		}
+	}
+	slices.SortStableFunc(list, func(a, b phrase) int { return len(b.words) - len(a.words) })
+	return list
+}()
+
+// asks reads a card's answer by the phrases: Close task for words that start with one that closes, and Accept, with the
+// method named and any change asked before, for words that end with ones that merge, joined by words such as "then".
+func asks(answer string) (string, string, string) {
+	said, method := strings.TrimRight(flat(answer), " .!"), ""
+	if folded(said, "please ", true) {
+		said = said[len("please "):]
+	}
+	for _, closes := range phrases {
+		rest, found := strings.CutPrefix(strings.ToLower(said), closes.words)
+		if closes.does == closeTask && found && strings.TrimLeftFunc(rest, unicode.IsLetter) == rest {
+			return closeTask, "", ""
+		}
+	}
+	merging := false
+	for said != "" {
+		// Words that only say where or when, as in "merge the pr for this task after rebasing into main", come off first.
+		whole := said
+		for cut := true; cut; {
+			cut = false
+			for _, words := range []string{
+				" for this task", " into main", " onto main", " on main", " to main", " after rebasing", " after a rebase",
+				" please", " now",
+			} {
+				if folded(said, words, false) {
+					said, cut = said[:len(said)-len(words)], true
+				}
+			}
+		}
+		at := slices.IndexFunc(phrases, func(merges phrase) bool {
+			return merges.does != closeTask && folded(said, merges.words, false)
+		})
+		if at < 0 {
+			said = whole
+			break
+		}
+		// A phrase counts only as the whole answer or after a joining word: "do not merge" asks for no merge.
+		before := said[:len(said)-len(phrases[at].words)]
+		joins := []string{
+			", and then ", " and then ", ", then ", "; then ", ". then ", " then ", ", and ", " and ", "; ", ". ", ", ",
+		}
+		join := slices.IndexFunc(joins, func(join string) bool { return folded(before, join, false) })
+		if before != "" && join < 0 {
+			said = whole
+			break
+		}
+		merging = merging || phrases[at].does == accept
+		method = cmp.Or(method, phrases[at].method)
+		said = ""
+		if before != "" {
+			said = before[:len(before)-len(joins[join])]
+		}
+	}
+	if !merging {
+		return "", "", ""
+	}
+	return accept, method, said
+}
+
+// folded reports whether text starts, or else ends, with words, in any case.
+func folded(text, words string, start bool) bool {
+	if len(text) < len(words) {
+		return false
+	}
+	if start {
+		return strings.EqualFold(text[:len(words)], words)
+	}
+	return strings.EqualFold(text[len(text)-len(words):], words)
+}
+
+// settle has the orchestrator settle the worker's result if it can, or carries out the user's answer to it. It returns
+// the worker's next turn, the end of the task, or the wait for the user when the result is left to them.
+func (j *job) settle(ctx context.Context, asked entry) (position, error) {
+	reply := j.at.Reply
+	switch {
+	case j.at.By == device:
+	// A turn hq's own programs stopped is the user's card, once the orchestrator has looked for a task to put it right.
+	case j.at.Kind == failure:
+		if j.at.Own != "" {
+			j.unblock(ctx, j.at.Own, false)
+		}
+	// Work that could not be pushed is settled all the same: the user reads only what is left to them.
+	case j.at.Kind == review:
+		reply = accept
+	case j.at.Kind == decision:
+		reply = j.answer(ctx, asked)
+	}
+	if j.at.Kind == review && reply == accept {
+		return j.land(ctx, asked)
+	}
+	if reply == "" {
+		return j.leave(ctx, j.at.Link)
+	}
+	// Retry sends the turn that failed again: the user's last answer may never have reached the session.
+	if j.at.Kind != failure || reply != retry {
+		j.at.Turn = reply
+	}
+	// The user's answer to the worker's question is part of the task now, so the checklist is written again with it and
+	// given to the worker.
+	if j.at.Kind == decision && j.at.By == device && j.list(ctx) {
+		j.at.Turn += checklist + strings.Join(j.task.Criteria, "\n- ")
+	}
+	return position{
+		Turn: j.at.Turn, Streak: j.at.Streak, Rejected: j.at.Rejected, Reason: j.at.Reason, Since: j.at.Since,
+		Accepted: j.at.Accepted, Conflicts: j.at.Conflicts, Merge: j.at.Merge,
+	}, nil
+}
+
+// leave puts what is left to the user to them on a card, with what the orchestrator found. It returns the position the
+// card is shown from, with a summary in plain words for a decision or a review when one can be written.
+func (j *job) leave(ctx context.Context, link string) (position, error) {
+	// What stopped the orchestrator, such as a tool of hq's that failed, may be put right outside the work.
+	// Work left to the user on a review merges only on their next answer.
+	if j.at.Kind == review {
+		j.at.Options, j.at.Merge = []string{accept}, ""
+		if j.at.By == orchestrator {
+			j.at.Options = append(j.at.Options, retry)
+		}
+	}
+	j.at.Phase, j.at.By, j.at.Reply, j.at.Summary, j.at.Move = waiting, device, "", "", ""
+	// A review card asks for the user's Accept anew, so an earlier one no longer stands.
+	if j.at.Kind == review {
+		j.at.Accepted, j.at.Conflicts = "", nil
+	}
+	if j.at.Kind != decision && j.at.Kind != review {
+		return j.at, nil
+	}
+	// The card's text and the diff come from another agent. Markers it cannot guess keep either from passing for the end.
+	fence := rand.Text()
+	prompt := j.brief + "\nThe card asks for a " + j.at.Kind + ". Its text, between two lines that read " + fence + ":\n" +
+		fence + "\n" + j.subject(j.at.Shown, j.at.Checks, link, j.at.Unpushed, j.at.Note) + "\n" + fence + "\n"
+	var known []string
+	if j.at.Kind == decision {
+		j.site.mu.Lock()
+		tasks, _ := answered(j.site.tasks)
+		j.site.mu.Unlock()
+		known = dirs(tasks)
+		prompt += "\nIts options:\n- " + strings.Join(j.at.Options, "\n- ") + "\n" +
+			"\nThe task's directory: " + j.task.Dir + "\nThe directories on hq's list:\n" + about(known)
+	}
+	// The worker's change alone, from where its branch left the user's. One too large is left out, and the card's text
+	// stands.
+	diff, err := j.git(ctx, j.task.Dir, "diff", "--text", "--no-ext-diff", "--no-textconv", "HEAD...hq/"+j.task.ID)
+	if j.at.Kind == review && err == nil && diff != "" && len(diff) <= diffLimit {
+		prompt += "\nThe diff, between two lines that read " + fence + ":\n" + fence + "\n" + diff + "\n" + fence + "\n"
+	}
+	var summary struct {
+		Summary string `json:"summary"`
+		Move    string `json:"move"`
+	}
+	// The card holds all it says without a summary, so a turn that fails leaves the summary out.
+	_, err = j.consult(ctx, prompt+"\n"+summaryAsk, summarySchema, summaryRules, &summary)
+	if err == nil {
+		j.at.Summary = flat(summary.Summary)
+	}
+	// The move is offered only to another directory a task has used here, so the turn cannot send the task somewhere new.
+	move := filepath.Clean(strings.TrimSpace(summary.Move))
+	if err == nil && summary.Move != "" && move != j.task.Dir && j.task.Machine == "" && slices.Contains(known, move) {
+		j.at.Move = move
+		j.at.Options = append(slices.DeleteFunc(slices.Clone(j.at.Options), func(label string) bool {
+			return label == moveTo+move
+		}), moveTo+move)
+	}
+	return j.at, nil
+}
+
+// unblock is for a stop that was hq's own, or with mend for work hq would send back a fourth time in a row: once for
+// this work, the orchestrator may add a task to put it right, which runs first. Fixes never breed fixes.
+func (j *job) unblock(ctx context.Context, own string, mend bool) {
+	if j.task.Unblocks != "" || j.task.Machine != "" {
+		return
+	}
+	// A task that fixes hq's process carries the cause the work was sent back for, which tells it from one that unblocks.
+	rules, cause := unblockRules, ""
+	if mend {
+		rules, cause = mendRules, j.at.Cause
+	}
+	j.site.mu.Lock()
+	tasks, err := answered(j.site.tasks)
+	j.site.mu.Unlock()
+	made := slices.IndexFunc(tasks, func(other entry) bool { return other.Unblocks == j.task.ID })
+	if err == nil && made < 0 {
+		var fix struct {
+			Text   string  `json:"text"`
+			Dir    string  `json:"dir"`
+			Budget float64 `json:"budget"`
+		}
+		fence := rand.Text()
+		_, err = j.consult(
+			ctx,
+			"What the user wrote:\n"+j.wrote+"\n\nDirectories you may add the task in:\n- "+strings.Join(dirs(tasks), "\n- ")+
+				"\n\nWhat stopped the work, between two lines that read "+fence+":\n"+fence+"\n"+own+"\n"+fence+"\n\n"+
+				spending(tasks, j.task.Dir),
+			unblockSchema, rules, &fix,
+		)
+		// Only a directory the user has used may get the task, and only while the work it unblocks is still open.
+		fix.Text = strings.TrimSpace(fix.Text)
+		if err == nil && ctx.Err() == nil && fix.Text != "" && slices.Contains(dirs(tasks), filepath.Clean(fix.Dir)) {
+			id := uuid.New().String()
+			adding := entry{ID: id, Subject: fix.Text, Dir: fix.Dir, Unblocks: j.task.ID, Cause: cause, Budget: fix.Budget}
+			if j.site.add(ctx, adding) == nil {
+				j.at.Waits = id
+				j.at.Note += j.added(fix.Text, cause)
+			}
+		}
+	} else if err == nil && tasks[made].Answered.IsZero() {
+		j.at.Waits = tasks[made].ID
+		j.at.Note += j.added(tasks[made].Subject, tasks[made].Cause)
+	}
+}
+
+// added is what the card says of the task hq added for the work, and of what happens once it merges.
+func (j *job) added(text, cause string) string {
+	switch {
+	case cause != "":
+		return "\n\nhq added a task to fix its process for this: " + text +
+			"\nOnce it merges, hq sends this back to the worker. If it is sent back again after that, it comes to you."
+	case j.at.Kind == failure:
+		return "\n\nhq added a task to unblock this: " + text + "\nOnce it merges, hq runs its worker again."
+	}
+	return "\n\nhq added a task to unblock this: " + text + "\nOnce it merges, hq checks this work again."
+}
+
+// answer has the orchestrator answer the worker's question with one of its options, unless the user must decide it,
+// and logs that. It returns the answer, or nothing when the question is left to the user, with why in the note.
+func (j *job) answer(ctx context.Context, asked entry) string {
+	j.site.mu.Lock()
+	document, exchanges, _ := j.site.said()
+	logged, unread := answered(j.site.asks)
+	j.site.mu.Unlock()
+	stated := principles(document, exchanges)
+	// What was answered before is what keeps a worker from asking in circles, so without it nothing is answered.
+	if unread != nil {
+		j.at.Note = "The orchestrator left this to you: " + unread.Error()
+		return ""
+	}
+	// The turn keeps no memory, so it is shown what was asked before: a worker going in circles is a reason to escalate.
+	slices.SortFunc(logged, func(a, b entry) int { return a.Answered.Compare(b.Answered) })
+	earlier := ""
+	for _, past := range logged {
+		if j.ours(past) && past.Kind == decision {
+			// The answer and who gave it lead. The question is the worker's own text and comes last, marked as such.
+			earlier += "- Answered by the " + strings.Replace(past.By, device, "user", 1) + ": " + flat(past.Answer) +
+				". The worker had asked: " + flat(past.Subject) + "\n"
+		}
+	}
+	var answer struct {
+		Answer string `json:"answer"`
+		Quote  string `json:"quote"`
+		Why    string `json:"why"`
+	}
+	_, err := j.consult(
+		ctx,
+		"Principles the user has stated:\n"+stated+"\n"+j.brief+
+			"\nQuestions already answered for this task, oldest first:\n"+earlier+
+			"\nThe worker's question:\n"+j.at.Report+"\n\nOptions:\n- "+strings.Join(j.at.Options, "\n- ")+"\n\n"+answerAsk,
+		answerSchema, answerRules, &answer,
+	)
+	asked.Subject += "\n\n"
+	// Words are logged as the user's only when hq finds them in a principle or in what the user wrote.
+	if quoted(stated+j.wrote, answer.Quote) {
+		asked.Subject += "Evidence, in your words: " + flat(answer.Quote) + "\n"
+	}
+	asked.Subject += "Why: " + flat(answer.Why)
+	asked.Answer, asked.Answered, asked.By = answer.Answer, time.Now().UTC(), orchestrator
+	switch {
+	case err != nil:
+	case answer.Answer == "":
+		err = errors.New(answer.Why)
+	case !slices.Contains(j.at.Options, answer.Answer):
+		err = fmt.Errorf("it chose %q, which is not one of the worker's options", answer.Answer)
+	default:
+		// An answer that cannot be logged is not given: every decision made for the user must be one they can read.
+		err = write(j.site.asks, asked)
+	}
+	if err != nil {
+		j.at.Note = "The orchestrator left this to you: " + err.Error()
+		return ""
+	}
+	return answer.Answer
+}

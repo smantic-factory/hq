@@ -327,6 +327,7 @@ One line for each piece. A new piece is a new line at the end.
 - A task whose pull request is merged on GitHub without `hq` closes as `Accept`, and one whose pull request is closed there unmerged closes as `reject`, its cards off the Queue: the webhook's `pull_request` event has `hq` ask GitHub for the state of each open task's pull request in that repository, and `hq` asks the same of every open task at each start and every hour
 - A worker's question answered by the orchestrator with one of the worker's options and its reason, unless only he may decide it, with no principle on file needed; words it gives as his are logged as his only when `hq` finds them
 - The cards of the Queue and Tasks pages fit a phone's screen whatever their text: each list takes the page's width, so a card's folded task line is cut short and a long word in a task's checklist wraps
+- `hq.go` and `hq_test.go` are split into files by subject, each code file with its own test file: `hq.go` starts `hq` and runs its server, and `job.go`, `git.go`, `turn.go`, `clarify.go`, `card.go`, `merge.go` and `run.go` each hold one part of a task's step. Tasks running side by side had added tests at the same place in `hq_test.go` and code to the same function in `hq.go`, so their merges conflicted. `CLAUDE.md` says where new code and tests go.
 
 ### Tests
 
