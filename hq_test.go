@@ -305,7 +305,7 @@ type turn struct {
 }
 
 // agents puts a fake claude first on PATH. Each run of it waits for the test to say what it prints.
-// hq starts runs of its own to put tasks in order, to summarize a card, to read a task from the form and to write its checklist. Those get no result here.
+// hq starts runs of its own to put tasks in order, to summarize a card, to read a task from the form, to write its checklist and to write a card's question. Those get no result here.
 func agents(t *testing.T) <-chan turn {
 	t.Helper()
 	turns, _ := fakes(t)
@@ -338,6 +338,7 @@ const (
 	clarifyAsk  = "Is this task clear enough to start?\n"
 	criteriaAsk = "Write the checklist for this task.\n"
 	answerAsk   = "Answer the worker's question, or leave it to the user.\n"
+	questionAsk = "Write the question this card asks the user.\n"
 )
 
 // fakes is agents, with a second channel for the kinds of hq's own runs the caller asks for, named by their last line.
@@ -349,7 +350,7 @@ func fakes(t *testing.T, kinds ...string) (<-chan turn, <-chan turn) {
 		flags, _ := base64.StdEncoding.DecodeString(r.Header.Get("Flags"))
 		print := make(chan string, 1)
 		started := turn{flags: string(flags), dir: r.Header.Get("Dir"), stdin: string(prompt), tokens: r.Header.Get("Tokens"), print: print, gone: r.Context().Done()}
-		kind := slices.IndexFunc([]string{orderAsk, summaryAsk, clarifyAsk, criteriaAsk, answerAsk}, func(last string) bool {
+		kind := slices.IndexFunc([]string{orderAsk, summaryAsk, clarifyAsk, criteriaAsk, answerAsk, questionAsk}, func(last string) bool {
 			return strings.HasSuffix(started.stdin, last)
 		})
 		switch {
@@ -1004,9 +1005,9 @@ func TestSubscriptionAndPushKeySurviveRestart(t *testing.T) {
 	worker := begin(t, turns, task)
 	held := hold(context.Background(), t, second, wants(task, worker.dir, "Bash", push))
 	id := waitForCard(t, second, cookie, "git push origin main")
-	require.Len(t, device.received(), 1)
+	require.Eventually(t, func() bool { return len(device.received()) == 1 }, patience, tick)
 	assert.Contains(t, device.received()[0].header.Get("Authorization"), ", k="+key)
-	assert.Equal(t, filepath.Base(repo)+" · permission", device.open(t, device.received()[0].body)["title"])
+	assert.Equal(t, fallback, device.open(t, device.received()[0].body)["title"])
 	require.Equal(t, http.StatusSeeOther, tap(second, cookie, url.Values{"id": {id}, "answer": {"allow"}}).status)
 	await(t, held)
 }

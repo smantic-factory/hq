@@ -220,8 +220,10 @@ func (s *server) claude(
 			}
 			s.mu.Unlock()
 			if warn {
-				s.push(ctx, entry{Repo: "hq", Kind: "sign-in"}, "The Claude sign-in ends "+
-					ends.Local().Format("Jan 2 15:04")+". Sign in again on the machine hq runs on.")
+				s.push(s.ctx, &held{
+					entry: entry{Repo: "hq", Kind: "sign-in"},
+					Ask:   "Will you sign in to Claude on hq's machine before " + ends.Local().Format("Jan 2") + "?",
+				})
 			}
 		}
 		spent.Dollars = turn.Cost

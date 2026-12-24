@@ -222,7 +222,7 @@ func (j *job) inquire(ctx context.Context, asked choice) error {
 	}
 	j.site.open = append(j.site.open, card)
 	j.site.mu.Unlock()
-	j.site.push(ctx, card.entry, text)
+	j.site.push(ctx, card)
 	select {
 	case answer, answered := <-card.done:
 		// A card that was withdrawn unanswered went with its task.
