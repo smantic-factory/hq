@@ -110,7 +110,28 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// The suite's own hq reaches Temporal only as a test says: a client certificate it was run with is not the test's.
+	for _, setting := range []string{"TEMPORAL_TLS_CLIENT_CERT_DATA", "TEMPORAL_TLS_CLIENT_KEY_DATA", "TEMPORAL_TLS_SERVER_CA_CERT_DATA", "TEMPORAL_TLS_SERVER_NAME"} {
+		err = os.Unsetenv(setting)
+		if err != nil {
+			panic(err)
+		}
+	}
+	// A test that puts no fake claude on PATH finds one that fails, never the real one of the machine the suite runs on.
+	bin, err := os.MkdirTemp("", "hq-test-bin-")
+	if err != nil {
+		panic(err)
+	}
+	err = os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho 'no claude in this test' >&2\nexit 1\n"), 0o700)
+	if err != nil {
+		panic(err)
+	}
+	err = os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err != nil {
+		panic(err)
+	}
 	code := m.Run()
+	_ = os.RemoveAll(bin)
 	_ = os.Remove(file)
 	os.Exit(code)
 }
@@ -299,7 +320,7 @@ type turn struct {
 	flags string // one per line
 	dir   string
 	stdin string
-	// tokens is every one of hq's secrets the run could read from its environment, run together, and environ says
+	// tokens is every one of hq's secrets and Temporal settings the run could read from its environment, run together, and environ says
 	// whether it could read hq's own environment.
 	tokens, environ string
 	// print takes what the run prints. An empty string makes it exit with an error instead.
@@ -398,7 +419,7 @@ func fakes(t *testing.T, kinds ...string) (<-chan turn, <-chan turn) {
 		`trap 'touch "$0.stopped"; rm -f "$out"; exit 143' TERM`+"\n"+
 		// A background command reads /dev/null unless it is handed the prompt on a descriptor saved beforehand.
 		"exec 3<&0\n"+
-		`curl -sS --fail-with-body --max-time 30 -o "$out" --data-binary @- -H "Dir: $(pwd)" -H "Tokens: $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN$BWS_ACCESS_TOKEN$TEMPORAL_TLS_CLIENT_KEY_DATA" -H "Environ: $(cat /proc/$PPID/environ >/dev/null 2>&1 && echo readable)" -H "Flags: $(printf '%s\n' "$@" | base64 | tr -d '\n')" `+fake.URL+" <&3 &\n"+
+		`curl -sS --fail-with-body --max-time 30 -o "$out" --data-binary @- -H "Dir: $(pwd)" -H "Tokens: $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN$BWS_ACCESS_TOKEN$TEMPORAL_TLS_CLIENT_KEY_DATA$TEMPORAL_TLS_CLIENT_CERT_DATA$TEMPORAL_TLS_SERVER_CA_CERT_DATA$TEMPORAL_TLS_SERVER_NAME" -H "Environ: $(cat /proc/$PPID/environ >/dev/null 2>&1 && echo readable)" -H "Flags: $(printf '%s\n' "$@" | base64 | tr -d '\n')" `+fake.URL+" <&3 &\n"+
 		"wait $!\n"+
 		"status=$?\n"+
 		`first=$(head -n 1 "$out" 2>/dev/null)`+"\n"+

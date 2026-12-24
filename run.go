@@ -82,6 +82,10 @@ var given = map[string][]string{
 	"GITHUB_ENTERPRISE_TOKEN": githubTools, "BWS_ACCESS_TOKEN": {"bws"}, "TEMPORAL_TLS_CLIENT_KEY_DATA": nil,
 }
 
+// withheld is the rest of hq's way into Temporal, given to no program either: an hq one starts, as tests do, would
+// find a client certificate with no key and stop.
+var withheld = []string{"TEMPORAL_TLS_CLIENT_CERT_DATA", "TEMPORAL_TLS_SERVER_CA_CERT_DATA", "TEMPORAL_TLS_SERVER_NAME"}
+
 // run runs one command in dir to its end, with input on stdin, and returns what it printed.
 // A machine other than hq's own is reached through its runner. A command with an id runs there once at a time.
 func (s *server) run(ctx context.Context, machine, id, dir, input, name string, args ...string) (string, error) {
@@ -94,7 +98,7 @@ func (s *server) run(ctx context.Context, machine, id, dir, input, name string, 
 	command.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		key, _, _ := strings.Cut(variable, "=")
 		programs, secret := given[key]
-		return secret && !slices.Contains(programs, name)
+		return secret && !slices.Contains(programs, name) || slices.Contains(withheld, key)
 	})
 	// The whole process group is stopped: a tool the command started would outlive it and hold the output pipe open.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
