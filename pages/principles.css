@@ -1,0 +1,6 @@
+  .tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+  .tools details[open] { flex: 1 0 100%; }
+  .tools summary { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 10px; color: var(--soft); list-style: none; cursor: pointer; }
+  .tools summary::-webkit-details-marker { display: none; }
+  .tools details[open] summary { margin-bottom: 8px; background: var(--paper); color: var(--ink); }
+  .tools button[name=delete] { background: var(--stop); border-color: var(--stop); }

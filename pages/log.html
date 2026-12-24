@@ -1,0 +1,38 @@
+{{define "log"}}{{template "head" "Log"}}
+<main>
+<form method="get" action="/log">
+  <input type="search" name="q" value="{{.Query}}" aria-label="Search the log" placeholder="Search the log">
+  <button>Search</button>
+  {{if .Causes}}<select name="cause" aria-label="Cause"><option value="">Any cause</option>{{range .Causes}}<option{{if eq . $.Cause}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+</form>
+{{with .Reviewed}}<p class="notice" role="status">{{.}}</p>{{end}}
+<form method="post" action="/log">
+  <button name="review" value="1">Look for improvements now<small>The orchestrator reviews the tasks closed since its last review, and the design and UX, readable code and security loops read each repository with goals that changed. This takes a few minutes.</small></button>
+</form>
+{{if .Newer}}<a class="review" href="{{.Newer}}">Newer entries</a>{{end}}
+{{range .Entries}}
+<article>
+  <details class="entry">
+    <summary>
+      <header data-kind="{{.Kind}}"><b>{{.Where}}</b>
+        {{- " "}}<span>{{.Kind}}</span>
+        {{- with index $.Number .Session}} <span>#{{.}}</span>{{end}}
+        {{- " "}}<span>{{.By}}</span>
+        {{- with .Cause}} <span>{{.}}</span>{{end}}
+        {{- " "}}<time>{{.Answered.Local.Format "Jan 2 15:04"}}</time>
+      {{- ""}}</header>
+      <p class="answer">{{.Answer}}</p>
+      <p class="about">{{printf "%.80s" .Subject}}</p>
+    </summary>
+    <pre tabindex="0">{{.Subject}}</pre>
+    {{with .Verdict}}<p class="about">Kept from you until you answered: {{.}}</p>{{end}}
+  </details>
+</article>
+{{else}}
+<p class="empty">{{if or .Query .Cause}}No entry matches your search.{{else}}No answers yet.{{end}}</p>
+{{end}}
+{{if .Older}}<a class="review" href="{{.Older}}">Older entries</a>{{end}}
+</main>
+</body>
+</html>
+{{end}}

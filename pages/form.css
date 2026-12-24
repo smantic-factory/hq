@@ -1,0 +1,17 @@
+  form { display: grid; gap: 8px; }
+  fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+  legend { padding: 0 0 6px; font-size: 16px; font-weight: 600; line-height: 1.35; }
+  small { display: block; color: var(--soft); font-size: 13px; font-weight: 400; }
+  button, input, select, textarea { width: 100%; min-height: 48px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); color: var(--ink); font: inherit; }
+  textarea { min-height: 5.5rem; resize: vertical; }
+  select { background: var(--card); }
+  /* The box beside a list is for a value the list lacks, so it shows only once its last choice is picked. */
+  select:not(:has(option[value="(another)"]:checked)) + input { display: none; }
+  button { background: var(--go); border-color: var(--go); color: #fff; font-weight: 600; text-align: center; cursor: pointer; }
+  button.quiet, fieldset button, button:has(small) { background: var(--card); color: var(--ink); border-color: var(--line); }
+  fieldset button, button:has(small) { text-align: left; }
+  button:active { filter: brightness(0.94); }
+  /* A pair of choices sits side by side, the main one on the right where the thumb lands. */
+  form:has(> button[value=allow]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  button[value=deny] { order: -1; }
+  button[name=cancel] { justify-self: end; width: auto; min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--soft); }

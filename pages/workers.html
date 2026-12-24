@@ -1,0 +1,48 @@
+{{define "workers"}}{{template "head" "Workers"}}
+<main>
+<div id="working" data-live>
+  <article>
+    <header><b>{{.Host}}</b> <span>this machine</span></header>
+  </article>
+  {{range .Machines}}
+  <article>
+    <header><b>{{.Name}}</b>
+      {{- if .Pool}} <span>runs the workers of tasks that name no machine</span>{{end}}
+      {{- " "}}<span>{{if .Runners}}{{len .Runners}} {{if eq (len .Runners) 1}}runner{{else}}runners{{end}}{{else}}no runner{{end}}</span>
+    {{- ""}}</header>
+    {{range .Runners}}<p class="doing">{{.}}</p>
+    {{end}}
+  </article>
+  {{end}}
+  {{if not .Remote}}<p class="empty">hq was started without -temporal, so no other machine is reachable.</p>
+  {{else if .Unreached}}<p class="empty">Could not ask Temporal about the other machines: {{.Unreached}}</p>
+  {{else if not .Machines}}<p class="empty">No task has named another machine yet.</p>
+  {{end}}
+  <p class="doing"><b>{{len .Working}}</b> {{if eq (len .Working) 1}}agent{{else}}agents{{end}} working</p>
+  {{range .Working}}
+  <article>
+    <header><span>#{{.Number}}</span> <b>{{.Where}}</b>{{if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}</header>
+    <p class="answer">{{.Task}}</p>
+    <p class="doing">{{.Doing}}</p>
+  </article>
+  {{else}}
+  <p class="empty">No agent is working.</p>
+  {{end}}
+</div>
+{{if .Projects}}
+<article>
+  <form method="post" action="/workers" class="shares">
+    <fieldset>
+      <legend>Budgets<small>Each repository's share of your weekly limit. Leave it empty for no cap.</small></legend>
+      {{range .Projects}}
+      <label><span>{{.Name}}</span><input type="hidden" name="dir" value="{{.Dir}}"><input type="hidden" name="shown" value="{{.Share}}"><input name="share" value="{{.Share}}" inputmode="decimal" placeholder="None" aria-label="Share of the weekly limit for {{.Name}}, in percent"> %</label>
+      {{end}}
+    </fieldset>
+    <button>Save</button>
+  </form>
+</article>
+{{end}}
+</main>
+</body>
+</html>
+{{end}}

@@ -39,10 +39,12 @@ import (
 	"go.temporal.io/sdk/client"
 )
 
-//go:embed pages.html
-var pagesHTML string
+// pageFiles holds each page's markup and styles. A file with no define, as each .css file, is a template of its name.
+//
+//go:embed pages
+var pageFiles embed.FS
 
-var pages = template.Must(template.New("pages").Parse(pagesHTML))
+var pages = template.Must(template.ParseFS(pageFiles, "pages/*"))
 
 // static holds what a browser fetches without the device cookie: the push worker and the home-screen manifest.
 //

@@ -1,0 +1,3 @@
+  /* A share sits beside its repository's name, the number lined up on the right. */
+  .shares label { display: grid; grid-template-columns: minmax(0, 1fr) 6rem auto; gap: 8px; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
+  .shares input { text-align: right; }
