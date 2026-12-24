@@ -105,7 +105,7 @@ Run a version of `claude` that `hq` was measured on, as the `Dockerfile` does: i
 
 ## Run in a container
 
-The `Dockerfile` builds an image with `hq`, `claude`, `git`, `gh`, Go and `golangci-lint`. Run it as `hq -listen 0.0.0.0 <store>` behind a proxy, and keep the user's home on a volume: the store, `~/.hq`, the repositories and `claude`'s sign-in all live there. Sign `claude` in once inside the container.
+The `Dockerfile` builds an image with `hq`, `claude`, `git`, `gh`, `bws`, Go and `golangci-lint`. Run it as `hq -listen 0.0.0.0 <store>` behind a proxy, and keep the user's home on a volume: the store, `~/.hq`, the repositories and `claude`'s sign-in all live there. Sign `claude` in once inside the container.
 
 A push to `main` runs `go vet` and `go test -race`, then pushes the image to the home cluster's own registry over the tailnet (homelab's `docs/registry.md`), and for now to `ghcr.io/smantic/hq` too, tagged `main-<commit>-<time>`. A pull request runs the same checks and builds the image, and pushes nothing. The workflow is `.github/workflows/image.yml`.
 
@@ -138,6 +138,8 @@ The workers' container needs only these parts of the home volume, each at the sa
 - `~/.hq/token`, `~/.hq/url` and `~/.hq/worker`, to read only, for the workers' hooks. `hq` writes each new key into the same `worker` file, so a mount of that one file reads it.
 
 Give it its own `~/.claude` and `~/.claude.json` on a volume of its own, so the workers' sessions outlive a restart, and sign `claude` in there once. `hq`'s own turns use the sign-in in its home, which the workers' container then never writes. A worker there cannot write `~/.hq/device`, the store's tasks, chat and principles, or `hq`'s Claude settings, and cannot read `hq`'s GitHub token. It still reaches Temporal, as its runner must: see Limits.
+
+Give the workers' runner a client certificate for Temporal, as [Temporal that checks who calls it](#temporal-that-checks-who-calls-it) says, and a worker there cannot call Temporal: no worker is given the key, and none can read it from the runner.
 
 ### The orchestrator in a container of its own
 
@@ -237,7 +239,7 @@ What to know:
 - A card that comes back is a new card. A tap on the page as it was before the restart is refused; reload it.
 - If `hq` stops in the instant between a merge landing and the task being closed, a GitHub repository's task finds its pull request merged and closes. Any other comes back with a card that says the worker committed nothing. Accept, twice, closes it.
 - A workflow that cannot be started when you add a task is started at the next restart of `hq`.
-- What Temporal holds decides what `hq` does next, a merge on your word included. Whoever can reach Temporal can forge it.
+- What Temporal holds decides what `hq` does next, a merge on your word included. Whoever Temporal takes calls from can forge it: see [Temporal that checks who calls it](#temporal-that-checks-who-calls-it).
 - The orchestrator's questions before a worker starts are asked inside the step of the worker's turn, so the Temporal UI shows that step while their cards wait on you.
 
 ### Tasks on another machine
@@ -262,17 +264,34 @@ What is different for such a task:
 - If the machine is off, its task waits. `hq` offers each command to the machine again every 15 seconds, and the task goes on once a runner is up. The task shows no sign that it is waiting. A task you add for a machine with no runner is refused after 15 seconds.
 - A worker's turn there is a Temporal workflow of its own, named by the task's id. If `hq` dies without stopping it, the next `hq` joins that turn while it is still running and reads its result. A turn that had already finished is run again.
 - A runner cut off for more than ten minutes fails the turn, yet its worker runs on until the runner is back. A Retry in that time puts two workers in one worktree.
-- Anyone who can reach the Temporal server can run commands as you on every machine with a runner, and read every prompt and diff. Keep it on the tailnet, for those machines only.
+- Anyone the Temporal server takes calls from can run commands as you on every machine with a runner, and read every prompt and diff. Keep it on the tailnet, for those machines only, and have it take calls only with a certificate.
+
+### Temporal that checks who calls it
+
+Whoever can call Temporal can forge where a task stands, an Accept of yours included, and run a command on every machine with a runner. So have Temporal take calls only from a client with a certificate it trusts, and give `hq` and each runner that certificate in Temporal's own variables:
+
+- `TEMPORAL_TLS_CLIENT_CERT_DATA` and `TEMPORAL_TLS_CLIENT_KEY_DATA`: the certificate and its key, as PEM.
+- `TEMPORAL_TLS_SERVER_CA_CERT_DATA`: the authority the server's certificate is checked against, as PEM, when the machine does not already trust it.
+- `TEMPORAL_TLS_SERVER_NAME`: the name the server's certificate is for, when it is not the one in `-temporal`.
+
+With any of them set, `hq` talks to Temporal over TLS. A certificate it cannot read, or a key that is not the certificate's, stops `hq` as it starts.
+
+The key stays in `hq`'s own environment:
+
+- No program `hq` starts is given the key: no worker, no CI script, not even git. GitHub's token goes only to `git` and `gh`, and Bitwarden's only to `bws`.
+- As it starts, `hq` makes itself unreadable to the other programs of its user, as Linux allows. So a worker cannot read the key, or `hq`'s tokens, from `/proc` or from `hq`'s memory.
+- Keep the key out of every file a worker can read. The environment of a container, or of a service started by root, is where it goes.
 
 ### What the orchestrator settles without you
 
 | The worker | The orchestrator | You get a card when |
 |---|---|---|
 | asks a question | answers it with one of the worker's own options, with its reason, unless the question is yours to decide and your words do not settle it | the answer would change a decision of yours or what you asked for, could not be undone, or would need more budget than the task has; the worker asks again or keeps asking without getting further; or the orchestrator gives no answer, or one the worker did not offer |
-| says it is finished | merges the work, in any language, if a judge finds the diff does what you asked, adds nothing else and is low risk, and its tests pass. The tests are the project's own: the pull request's GitHub Actions checks. `hq` waits for at least one run to pass and none to fail, then merges the pull request | there is no test to run: the repository is not on GitHub or has no Actions workflow; no run passed; a link, a program, a hidden file, a principle or the goals changed; the judge calls work that does what you asked risky, cannot tell from the diff, or gives no full verdict; the work could not be pushed; GitHub refuses the merge for a reason other than a conflict; the checks do not finish in 30 minutes; or the worker has been sent back three times in a row and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
+| says it is finished | merges the work, in any language, if a judge finds the diff does what you asked, adds nothing else and is low risk, and its tests pass. The tests are the project's own: the pull request's GitHub Actions checks. `hq` waits for at least one run to pass and none to fail, then merges the pull request | there is no test to run: the repository is not on GitHub or has no Actions workflow; no run passed; a link, a program, a hidden file, a principle or the goals changed; the judge calls work that does what you asked risky, cannot tell from the diff, or gives no full verdict; the work could not be pushed; GitHub refuses the merge for a reason other than a conflict; or the worker has been sent back three times in a row and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
 | finishes work whose pull request checks fail | sends the failed checks back to the worker, with no card, whether the orchestrator or you accepted it, unless the same check fails on your branch too. Work merges only once its checks pass | the same check fails on your branch too, or that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)). Accept on that card waits for the checks again |
 | finishes work that conflicts with what your branch gained meanwhile | leaves the merge open in the worktree and sends the worker back to resolve it, with no card, whether the orchestrator or you accepted it; the resolved work is then tested and judged like any other, except that after your Accept the judge reads only the resolution | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)), or the merge brought in a commit of yours that `origin` does not have |
 | leaves a file uncommitted, part of the ask undone or something extra in | sends the finding back to the worker as its next turn, with no card, even when the judge also calls the work risky | that has happened three times in a row since you last replied and once more after a task to fix `hq`'s process merged (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)) |
+| asks for a new secret | has `hq` make it in your Bitwarden and tells the worker only its id, with no card (see [Secrets a worker asks for](#secrets-a-worker-asks-for)) | `hq` cannot make it, and always for the work that uses it, before it merges |
 
 Every answer, every merge and every send-back it makes is on the Log page marked `orchestrator`, with the question or the report, its answer, your words it quoted or its own reason, the files changed and the judge's reason. A decision it cannot write to the log, it does not make. A card it leaves to you says why.
 
@@ -310,6 +329,18 @@ A call Claude Code asks permission for in place of blocking it, such as a write 
 Each worktree has a scratch directory, `.hq-scratch`, for the worker's temporary files, and `TMPDIR` names it. Auto mode blocks work under `/tmp` as outside the directory the worker was told to stay in, so each such call was a card. `hq` makes the directory again at each turn, with a `.gitignore` in it that keeps it out of every commit. Nothing else a worker may do changes.
 
 `hq` also gives each worker rules on what asks and what auto mode blocks. A worker's push of its own branch, and a pull request from it, are left to auto mode. A merge of a pull request, `gh pr merge`, always asks. Auto mode blocks a push straight to the repository's default branch, and a deploy, publish or release, unless what you wrote for the task asks for that exact action. Each comes to you as a `permission` card, and Allow still runs the call.
+
+### Secrets a worker asks for
+
+A task may need a new secret, such as a database password or a signing key. A worker never makes one itself, by its rules. It returns status `needs_secret` with the secret's name, and `hq`:
+
+1. looks in your Bitwarden for the secret of that name it made for this task before, by its note, `Made by hq for task <id>.`, and otherwise makes it with `bws`, as 26 random capital letters and digits, in the one Secrets Manager project its access token reaches;
+2. tells the worker, at its next turn, the secret's id, its organization and its project, never its value;
+3. keeps the secret's name on the task. That task's work then merges only on your Accept, whatever the judge says, and the card names the secret.
+
+The worker then gives the secret, by its id, to what needs it, as its repository's instructions say. In a home cluster that is a `BitwardenSecret`, which Bitwarden's operator turns into a Kubernetes Secret. So your Accept on that work is the only step that is yours.
+
+Give `hq` the access token in `BWS_ACCESS_TOKEN`. Without it, or when Bitwarden refuses, the worker's ask is a card with Retry, and Retry asks again.
 
 ### Principles
 
@@ -364,7 +395,7 @@ A worker's question links its task's pull request too, while that pull request i
 - Once a task has a pull request on GitHub, the Tasks page links it by its number.
 - For a GitHub repository a person owns and `hq`'s login does not, `hq` pushes to the login's fork of it, which it asks GitHub to make when there is none, and opens the pull request from there. GitHub runs a fork's pull request checks with no secrets and a read-only token, so they run on every change, a workflow included, before the judge or any card. A pull request that is already open keeps the repository it comes from.
 - An organization's repository is never forked, since its code is not the login's to copy, and neither is one the login owns. Their work is pushed to the repository itself.
-- On a private repository, GitHub runs no checks on a fork's pull request until its owner turns on "Run workflows from fork pull requests", under Settings, Actions, General. Leave "Send write tokens to workflows from pull requests" and "Send secrets to workflows from pull requests" off, or a fork's checks get them. Until it is on, the checks never start, and the work comes to you as stuck.
+- On a private repository, GitHub runs no checks on a fork's pull request until its owner turns on "Run workflows from fork pull requests", under Settings, Actions, General. Leave "Send write tokens to workflows from pull requests" and "Send secrets to workflows from pull requests" off, or a fork's checks get them. Until it is on, the checks never start, and `hq` adds a task to fix CI, with no card.
 - A repository's pull request checks must pass without its secrets, since a fork's checks get none.
 - The Tasks page does not offer the login's forks: they hold the work `hq` pushes.
 
@@ -633,11 +664,12 @@ A merge, yours or the orchestrator's, has the same steps:
 7. When `gh` cannot read a failed run's log, the worker is told so, with what `gh` said, in place of the log.
 8. Work sent back to its worker, for failed checks, the judge, a conflict or files left uncommitted, also carries a few lines of advice on how to find and put right that kind of fault, such as reading a failed log from its first error and running the same command in the worktree. The Log page shows only why it was sent back.
 9. Before it merges a pull request, `hq` asks GitHub which merge methods the repository allows, with `gh repo view`. It merges with a merge commit when that is allowed, else squashes, else rebases. When `gh` cannot say, the work is your card, with cause `tools`.
-10. A check that counts and is still running 30 minutes on, runs that have not started by then, and a check GitHub requires that no Actions job is named for are your card, with cause `stuck`, which says so. `hq` reads only the checks of GitHub Actions. Accept or Retry on that card waits for the checks again, so nothing merges unchecked.
+10. Checks that cannot run never come to you. A run that counts and is still going 30 minutes on is cancelled and run again, and a run is run again when a check GitHub requires has no Actions job of its name. `hq` does that twice. When no run has started 30 seconds after the push it closes and reopens the pull request, and once more 30 seconds later. When the checks still cannot run, work whose own change touched `.github` goes back to its worker, with cause `stalled`, what went wrong and advice on reading the workflows it changed, even after your Accept. Other work waits with no card on a task the orchestrator adds to fix CI or `hq` (see [Work sent back three times in a row](#work-sent-back-three-times-in-a-row)), marked "to fix hq's process" on the Tasks page, and once that task closes, merged or not, `hq` runs the work's checks again. When no such task can be added, as for a task made to fix another, the work goes back to its worker. Work sent back for this goes back however often in a row, so only a budget it runs out of reaches you. `hq` reads only the checks of GitHub Actions, so nothing merges unchecked.
 11. When `gh` cannot read the checks, for a network, a sign-in or any other error, `hq` asks again, less often each time down to once a minute, and puts up no card. The Tasks page shows the error on the task until GitHub answers.
 12. Once the checks pass, `hq` asks GitHub whether the pull request would merge. When GitHub says it conflicts with your branch, or is behind it, `hq` merges your branch into the worker's worktree and sends the work back to the worker, with no card.
 13. A `review` card lists the checks: whether `hq`'s run of the CI script passed, then each check that counts and how it ended.
 14. A repository's CI script is `.github/scripts/ci`, run with no arguments. `hq` runs it in the worker's worktree, where the worker runs, without `hq`'s GitHub token, for at most 30 minutes. If it fails, the work goes back to the worker with the end of what it printed, with no card. In this repository it runs `go vet`, `go test -race`, `golangci-lint`, `.github/scripts/check-comments` and `deadcode -test ./...`, and `lint.yml` and `image.yml` call it for their steps, so `hq` checks a worker's commit as CI does.
+15. All the CI script prints is kept in `.hq-scratch/ci.log` in the worker's worktree, and the work goes back with the name of that file. So a worker can find a failing test's name there when the end of the log does not hold it.
 
 When one of `hq`'s own tools stops the orchestrator's merge, the orchestrator may add a task to put it right. That happens when git cannot read the repository's branch or the judge does not answer. The orchestrator is shown your words for the work and what the tool said, and picks a repository an earlier task has used. The new task goes first in the order, is never held, and is marked "to unblock #1" on the Tasks page. The blocked work's card says what was added. Once that task merges, the orchestrator checks the blocked work again by itself. If the task is canceled, the card stays for you. The judge reads the new task against what you wrote for the work it unblocks, and it merges under the same rules as any other task, so a change to a `Dockerfile`, CI or deploy file still comes to you. A merge GitHub refuses, a failed test, a judge's refusal and a conflict never get such a task. Each blocked work gets one at most, and a task made this way gets none of its own.
 
@@ -759,7 +791,8 @@ An entry for work `hq` sent back or left to you, and for a failure, names its ca
 | `judge` | The judge did not pass it. |
 | `tools` | One of `hq`'s own tools failed, such as git, the judge's turn, the turn that reads a new task, or GitHub's checks. |
 | `push` | The work could not be pushed. |
-| `checks` | The pull request's checks failed or did not finish. |
+| `checks` | The pull request's checks failed. |
+| `stalled` | The pull request's checks could not run, even after `hq` ran them again twice. |
 | `refused` | GitHub or `origin` refused the merge. |
 | `budget` | A worker's run was stopped at its repository's share, and `hq` could not read when the week ends. |
 | `failed` | The worker's run gave no usable result. |
@@ -795,6 +828,8 @@ A worker runs as you. `--restricted` keeps its file edits inside the worktree an
 The pages send their forms with `fetch`. When `hq` refuses one, or cannot be reached, its reason shows in a red toast above the tabs and the page stays as it was. A tap on the toast closes it. When `hq` accepts one, the page it sends back is shown as it is, so it loads once. Without JavaScript, a form posts as plain HTML and an error is a bare text page.
 
 Each worktree is a clone made with `git clone --no-local`, so it shares no git folder and no object file with the repository. `hq` runs its own git in the repository only, and reads a worker's commit by fetching it from the worktree, which runs none of the hooks or settings a worker can put in the worktree's git folder. git runs inside a worktree only where its worker runs: to make it, to see whether the worker left files uncommitted, and to leave a conflict open. With `-workers`, that is the workers' container, so nothing a worker writes in its worktree runs in `hq`'s.
+
+In a worktree of a repository on GitHub, the `origin/` branches are GitHub's, as your checkout last fetched them, also after a `git fetch` in the worktree. So `origin/<branch>` is the branch the work merges into. Your checkout's own branches, which can hold commits you never pushed, are not shown there.
 
 ## Limits
 
@@ -845,7 +880,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - A worker is told never to run a target that deploys, publishes, releases, pushes or deletes data, and auto mode is told to block a push straight to the default branch and a deploy, publish or release. Those are sentences a model reads, not rules in code, so a Makefile with such a target needs its credentials kept away from the machine that runs workers.
 - The first run of a new task begins with a resume that fails after about two seconds; that is how `hq` learns the session does not exist yet.
 - A review card shows the worker's report and the files changed, not the diff.
-- `hq` runs no tests for a merge. Work merges without your tap only on GitHub, once the pull request's Actions checks have started and at least one run has passed. Checks from anything but Actions do not count, and a repository elsewhere always comes to you. A workflow that never runs on a pull request leaves the work to you after 30 minutes.
+- `hq` runs no tests for a merge. Work merges without your tap only on GitHub, once the pull request's Actions checks have started and at least one run has passed. Checks from anything but Actions do not count, and a repository elsewhere always comes to you. A workflow that never runs on a pull request gets a task to fix CI after a minute and a half.
 - A file the worker leaves uncommitted stops the merge. A file git ignores does not: it is never pushed, so CI never reads it.
 - A `decision` card shows a worker's pictures and videos only for a task on `hq`'s own machine, or on the runner that shares its disk: a worktree on another machine is not there to read. It shows PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, QuickTime and Ogg video files, and no SVG, which can carry script. The files are read from the worktree while the card is open, so the log keeps only the question, and a question from another agent through `/ask` shows none.
 - A worker's turn has no time limit. One that makes no call for 30 minutes gets a card, and keeps its slot until you tap Retry or cancel its task. A worker on another machine gets no such card.
@@ -898,7 +933,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - Each worktree holds a full copy of its repository's history, so each open task takes the disk of a clone.
 - `hq` merges with `git merge-tree --write-tree`, which needs git 2.38 or later on `hq`'s machine and on every machine with a runner.
 - A worker can point its worktree's git folder at any other repository `hq` can read. `hq` then fetches that repository's history as the work, which goes to review like any other. No code of the worker's runs in `hq` that way.
-- The workers' container reaches Temporal, as its runner must, and Temporal takes commands from anyone who reaches it. So a worker there can still forge where a task stands, an Accept of yours included, or run a command on any machine with a runner. Until Temporal checks who calls it, the narrow mounts keep a worker from `hq`'s files, not from that.
+- The workers' container reaches Temporal, as its runner must. Unless Temporal takes calls only with a certificate, as [Temporal that checks who calls it](#temporal-that-checks-who-calls-it) says, a worker there can forge where a task stands, an Accept of yours included, or run a command on any machine with a runner.
 - A worker can read the token, so it can list your open tasks through `/mcp` and add up to five that wait for your approval.
 - The questions `hq` asked you are in the task's text beside your answers, and the quote check takes that text as your words. So the orchestrator can settle a later choice, or a worker's question, by quoting a question it asked you itself.
 - Nothing limits how many `question` cards one task gets, one after another. Each answer means one more read of the task, which counts against its budget.
@@ -919,7 +954,7 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - A number in your answer on the budget card adds that many points, and the rest of the answer is dropped.
 - The check on the orchestrator's quote proves the words are yours, not that they ask for what it did. "Do not cancel #3" holds the words "cancel #3". The chat shows each reply, and the Log each answer, with the words it quoted.
 - An answer the orchestrator gives on your words goes to the worker and the judge as your own answer.
-- A chat turn on the orchestrator's runner carries its prompt, with your conversation and principles, and the orchestrator's key through Temporal. Anything that reaches Temporal can read them, the workers' container included, and with the key read the Queue, the tasks and the Log through `/mcp`.
+- A chat turn on the orchestrator's runner carries its prompt, with your conversation and principles, and the orchestrator's key through Temporal. Anything Temporal takes calls from can read them, and with the key read the Queue, the tasks and the Log through `/mcp`. Without a certificate check, that is the workers' container too.
 - The orchestrator answers a card only with the card's own options. A card that needs typed words, or a number such as a budget, is yours.
 - The orchestrator's tools read `hq` alone: no repository, diff or worktree.
 - The orchestrator's key is on its turn's command line, where `ps` shows it to every user of the machine the turn runs on.
@@ -927,6 +962,11 @@ Each worktree is a clone made with `git clone --no-local`, so it shares no git f
 - A loop that fails at a usage limit is logged with the cause `tools`, and reads the same commit at the next run, a day later on the schedule.
 - That a loop proposes nothing like an idea it was shown rests on its rules alone: nothing in code compares them.
 - A task counts as merged with no help from you even when a later task had to repair its work. The review is asked to name those in its report.
+- Root, and a user with `CAP_SYS_PTRACE`, can still read `hq`'s memory and environment. So can `kubectl exec` into its container, which is given the container's environment, the Temporal key included.
+- A runner on another machine runs its workers as its own user. A key it reads from a file of that user's is the workers' to read too.
+- A secret `hq` makes is 26 random capital letters and digits. A worker cannot ask for another kind, such as a key pair, or for a token from another service.
+- While `bws` makes a secret, the value is on its command line, where `ps` shows it to every user of `hq`'s machine.
+- A worker may ask for any number of secrets, and each is made before you see its work. A secret whose work you never accept stays in your Bitwarden until you delete it.
 
 ## Test
 

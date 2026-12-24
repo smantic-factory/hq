@@ -71,7 +71,10 @@ type reply struct {
 }
 
 // authority signs the certificate a test puts where hq's machine on a test tailnet keeps it.
-var authority = func() tls.Certificate {
+var authority = founded()
+
+// founded makes a certificate authority of its own.
+func founded() tls.Certificate {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		panic(err)
@@ -86,7 +89,7 @@ var authority = func() tls.Certificate {
 		panic(err)
 	}
 	return tls.Certificate{Certificate: [][]byte{signed}, PrivateKey: key, Leaf: leaf}
-}()
+}
 
 // TestMain adds authority to the roots the process trusts, which Go reads once: Tailscale keeps a stored certificate only if it verifies.
 func TestMain(m *testing.M) {
@@ -296,8 +299,9 @@ type turn struct {
 	flags string // one per line
 	dir   string
 	stdin string
-	// tokens is every GitHub token the run could read from its environment, run together.
-	tokens string
+	// tokens is every one of hq's secrets the run could read from its environment, run together, and environ says
+	// whether it could read hq's own environment.
+	tokens, environ string
 	// print takes what the run prints. An empty string makes it exit with an error instead.
 	print chan<- string
 	// gone is closed when hq stops the run.
@@ -350,7 +354,7 @@ func fakes(t *testing.T, kinds ...string) (<-chan turn, <-chan turn) {
 		prompt, _ := io.ReadAll(r.Body)
 		flags, _ := base64.StdEncoding.DecodeString(r.Header.Get("Flags"))
 		print := make(chan string, 1)
-		started := turn{flags: string(flags), dir: r.Header.Get("Dir"), stdin: string(prompt), tokens: r.Header.Get("Tokens"), print: print, gone: r.Context().Done()}
+		started := turn{flags: string(flags), dir: r.Header.Get("Dir"), stdin: string(prompt), tokens: r.Header.Get("Tokens"), environ: r.Header.Get("Environ"), print: print, gone: r.Context().Done()}
 		kind := slices.IndexFunc([]string{orderAsk, summaryAsk, clarifyAsk, criteriaAsk, answerAsk, questionAsk, loopAsk}, func(last string) bool {
 			return strings.HasSuffix(started.stdin, last)
 		})
@@ -394,7 +398,7 @@ func fakes(t *testing.T, kinds ...string) (<-chan turn, <-chan turn) {
 		`trap 'touch "$0.stopped"; rm -f "$out"; exit 143' TERM`+"\n"+
 		// A background command reads /dev/null unless it is handed the prompt on a descriptor saved beforehand.
 		"exec 3<&0\n"+
-		`curl -sS --fail-with-body --max-time 30 -o "$out" --data-binary @- -H "Dir: $(pwd)" -H "Tokens: $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" -H "Flags: $(printf '%s\n' "$@" | base64 | tr -d '\n')" `+fake.URL+" <&3 &\n"+
+		`curl -sS --fail-with-body --max-time 30 -o "$out" --data-binary @- -H "Dir: $(pwd)" -H "Tokens: $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN$BWS_ACCESS_TOKEN$TEMPORAL_TLS_CLIENT_KEY_DATA" -H "Environ: $(cat /proc/$PPID/environ >/dev/null 2>&1 && echo readable)" -H "Flags: $(printf '%s\n' "$@" | base64 | tr -d '\n')" `+fake.URL+" <&3 &\n"+
 		"wait $!\n"+
 		"status=$?\n"+
 		`first=$(head -n 1 "$out" 2>/dev/null)`+"\n"+
@@ -595,12 +599,16 @@ func github(t *testing.T, bare string) {
 		`"pr view") case "$*" in *mergeable*) cat "$at.mergeable" 2>/dev/null || echo "MERGEABLE CLEAN" ;; *) cat "$at.state.$(task "$3")" 2>/dev/null || { echo "no pull requests found" >&2; exit 1; } ;; esac ;;`+"\n"+
 		// gh.methods says whether a merge commit, a squash and a rebase are allowed, as repo view prints it.
 		`"repo view") cat "$at.methods" 2>/dev/null || echo "true true true" ;;`+"\n"+
+		// A cancel of a run changes nothing here: the watch that follows it ends at once.
+		`"run cancel") ;;`+"\n"+
 		// gh.runs lists the commit's Actions runs, 7 otherwise; gh.base is how the latest run of workflow 11 on another
 		// commit ended, with no run there unless it is given.
 		`"run list") case "$*" in *--workflow*) cat "$at.base" 2>/dev/null ;; *) cat "$at.runs" 2>/dev/null || echo 7 ;; esac ;;`+"\n"+
+		// gh.pending is how many more times the run is still going when watched. Each rerun takes one off.
+		`"run rerun") n=$(cat "$at.pending" 2>/dev/null || echo 0); [ "$n" -eq 0 ] || echo $((n - 1)) > "$at.pending" ;;`+"\n"+
 		// gh.conclusion is how the run ended, success otherwise, gh.jobs each of its jobs and how it ended, one job named
-		// test that ended the same way otherwise, and gh.log what --log-failed prints.
-		`"run view") case "$*" in *--log-failed*) cat "$at.log" ;; *workflowDatabaseId*) echo 11 ;; *) ended=$(cat "$at.conclusion" 2>/dev/null || echo success); echo "$ended"; cat "$at.jobs" 2>/dev/null || printf 'test\t%s\n' "$ended" ;; esac ;;`+"\n"+
+		// test that ended the same way otherwise, and gh.log what --log-failed prints. gh.pending keeps it in_progress.
+		`"run view") case "$*" in *--log-failed*) cat "$at.log" ;; *workflowDatabaseId*) echo 11 ;; *) if [ "$(cat "$at.pending" 2>/dev/null || echo 0)" -gt 0 ]; then echo in_progress; else echo completed; fi; ended=$(cat "$at.conclusion" 2>/dev/null || echo success); echo "$ended"; cat "$at.jobs" 2>/dev/null || printf 'test\t%s\n' "$ended" ;; esac ;;`+"\n"+
 		// gh.moves lists commits already in bare: each watch points main at the next, as another merge would, and one
 		// marked unstarted empties gh.runs too.
 		`"run watch") if [ -s "$at.moves" ]; then line=$(head -n 1 "$at.moves"); git --git-dir="`+bare+`" update-ref refs/heads/main "${line%% *}"; tail -n +2 "$at.moves" > "$at.moves.next"; mv "$at.moves.next" "$at.moves"; case "$line" in *" unstarted") : > "$at.runs" ;; esac; fi`+"\n"+
@@ -609,6 +617,30 @@ func github(t *testing.T, bare string) {
 		`if [ -f "$at.unreadable" ]; then cat "$at.unreadable" >&2; exit 1; fi ;;`+"\n"+
 		"esac\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// bitwarden puts a fake bws first on PATH and returns where it keeps its files: bws.calls has each call's arguments,
+// a line each, bws.token its BWS_ACCESS_TOKEN and bws.value the last value it was given.
+func bitwarden(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	at := filepath.Join(bin, "bws")
+	require.NoError(t, os.WriteFile(at, []byte("#!/bin/sh\n"+
+		"at="+at+"\n"+
+		`echo "$*" >> "$at.calls"`+"\n"+
+		`echo "$BWS_ACCESS_TOKEN" > "$at.token"`+"\n"+
+		// bws.fail fails every call with what it holds, and bws.projects lists the projects the token reaches.
+		`if [ -f "$at.fail" ]; then cat "$at.fail" >&2; exit 1; fi`+"\n"+
+		`case "$1 $2" in`+"\n"+
+		`"secret list") cat "$at.secrets" 2>/dev/null || echo '[]' ;;`+"\n"+
+		`"project list") cat "$at.projects" 2>/dev/null || echo '[{"id":"p-1","organizationId":"o-1","name":"homelab"}]' ;;`+"\n"+
+		// Each secret made is numbered in turn, and the list then holds the last one.
+		`"secret create") echo "$4" > "$at.value"; n=$(($(cat "$at.made" 2>/dev/null || echo 0) + 1)); echo $n > "$at.made"`+"\n"+
+		`made="{\"id\":\"s-$n\",\"organizationId\":\"o-1\",\"projectId\":\"$5\",\"key\":\"$3\",\"value\":\"$4\",\"note\":\"$7\"}"`+"\n"+
+		`echo "[$made]" > "$at.secrets"; echo "$made" ;;`+"\n"+
+		"esac\n"), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return at
 }
 
 // calls is what hq asked of the fake gh for the repository whose origin is bare, one line per call.
@@ -1017,9 +1049,11 @@ const (
 	greetingTask = "End the greeting with punctuation"
 	greetingDone = `{"status":"done","report":"The greeting ends with an exclamation mark. go test passes.","options":[]}`
 	greetingAsk  = `{"status":"needs_decision","report":"Which mark should the greeting end with?","options":["Exclamation mark","Period"]}`
-	greetingCode = "package greet\n\nconst Greeting = \"Hello!\"\n"
-	periodRule   = "End every sentence a program prints with a period, never an exclamation mark."
-	passed       = `{"meets":true,"nothing_extra":true,"low_risk":true,"certain":true,"why":"greet.go now ends the greeting with an exclamation mark."}`
+	// greetingSecret is a worker's ask for a secret, which hq makes in the user's Bitwarden.
+	greetingSecret = `{"status":"needs_secret","report":"The greeting is signed with a key.","secret":"GREETING_KEY","options":[]}`
+	greetingCode   = "package greet\n\nconst Greeting = \"Hello!\"\n"
+	periodRule     = "End every sentence a program prints with a period, never an exclamation mark."
+	passed         = `{"meets":true,"nothing_extra":true,"low_risk":true,"certain":true,"why":"greet.go now ends the greeting with an exclamation mark."}`
 	// Each kind of card heads its answers with what they do, and what typed words do.
 	reviewHeading   = "<legend>Accept, or type what to change. The worker gets your words.</legend>"
 	decisionHeading = "<legend>Pick an answer, or type your own. The worker goes on with it.</legend>"
