@@ -7,17 +7,19 @@
   {{if not .Current}}
   <p class="about">{{if .Essay}}Written before your latest change to the principles.{{else}}The orchestrator has not written about your principles yet.{{end}}</p>
   <form method="post" action="/principles">
-    <button name="essay" value="1">{{if .Essay}}Have it write them again{{else}}Have it write them in its own words{{end}}<small>This takes a few minutes.</small></button>
+    <button name="essay" value="1" class="quiet">{{if .Essay}}Have it write them again{{else}}Have it write them in its own words{{end}}</button>
+    <p class="about">This takes a few minutes.</p>
   </form>
   {{end}}
 </article>
 {{else}}
 <p class="empty">No principles yet. State one on the Chat page.</p>
 {{end}}
+{{with .Missing}}<p class="empty">{{.}}</p>{{end}}
 {{if .Document}}
 <article>
-  <header><span>COMMANDMENTS.md</span></header>
-  <pre>{{.Document}}</pre>
+  <header><span>Your commandments</span></header>
+  <div class="document">{{.Formatted}}</div>
   <div class="tools">
     <details>
       <summary aria-label="Edit the document" title="Edit"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M13.5 6.5l4 4"/></svg></summary>
@@ -46,7 +48,7 @@
       <summary aria-label="Delete this principle" title="Delete"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></summary>
       <form method="post" action="/principles">
         <input type="hidden" name="id" value="{{.ID}}">
-        <button name="delete" value="1">Delete this principle</button>
+        <button name="delete" value="1" class="stop">Delete this principle</button>
       </form>
     </details>
   </div>

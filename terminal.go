@@ -65,7 +65,9 @@ type pending struct {
 	Questions []string   `json:"questions"`
 	Options   [][]string `json:"options"`
 	Does      [][]string `json:"does"`
-	Artifacts int        `json:"artifacts"`
+	// Recommended is the answer each question's card marks, empty for none.
+	Recommended []string `json:"recommended"`
+	Artifacts   int      `json:"artifacts"`
 }
 
 // name is the card's task, by number, and its repository, as the Queue page heads it.
@@ -376,22 +378,24 @@ func (r remote) fetch(ctx context.Context) tea.Cmd {
 			return fetched{err: err}
 		}
 		var queue struct {
-			Cards  []pending `json:"cards"`
-			SignIn string    `json:"signIn"`
+			Cards        []pending `json:"cards"`
+			SignIn       string    `json:"signIn"`
+			Commandments string    `json:"commandments"`
 		}
 		err = json.Unmarshal([]byte(body), &queue)
 		if err != nil {
 			return fetched{err: fmt.Errorf("read the queue: %w", err)}
 		}
-		return fetched{cards: queue.Cards, signIn: queue.SignIn}
+		return fetched{cards: queue.Cards, signIn: queue.SignIn, commandments: queue.Commandments}
 	}
 }
 
 // fetched is the queue as hq last gave it, or why it could not be read.
 type fetched struct {
-	cards  []pending
-	signIn string
-	err    error
+	cards        []pending
+	signIn       string
+	commandments string
+	err          error
 }
 
 // sent is the outcome of a form the terminal UI posted, and what the status line then says.
@@ -426,6 +430,7 @@ type console struct {
 	width, height int
 	cards         []pending
 	signIn        string
+	commandments  string
 	chosen        int
 	scroll        int
 	status        string
@@ -460,7 +465,7 @@ func (c *console) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if c.chosen < len(c.cards) {
 			chosen = c.cards[c.chosen].ID
 		}
-		c.cards, c.signIn = message.cards, message.signIn
+		c.cards, c.signIn, c.commandments = message.cards, message.signIn, message.commandments
 		c.chosen = min(c.chosen, max(len(c.cards)-1, 0))
 		for at, card := range c.cards {
 			if card.ID == chosen {
@@ -683,6 +688,9 @@ func (c *console) View() string {
 	if c.signIn != "" {
 		list = append(list, "", "The Claude sign-in ends "+c.signIn+".", "Sign in again on hq's machine.")
 	}
+	if c.commandments != "" {
+		list = append(list, "", c.commandments)
+	}
 	var detail string
 	switch {
 	case c.mode == adding:
@@ -738,9 +746,13 @@ func (c *console) detail(width int) string {
 	}
 	text.WriteString("\n")
 	for at, choice := range c.choices() {
-		row := "  " + choice
+		shown := choice
+		if c.question < len(card.Recommended) && choice == card.Recommended[c.question] {
+			shown += " · Recommended"
+		}
+		row := "  " + shown
 		if at == c.row {
-			row = selected.Render("> " + choice)
+			row = selected.Render("> " + shown)
 		}
 		// What an answer does follows it, as under its button on the Queue page.
 		if c.question < len(card.Does) && at < len(card.Does[c.question]) && card.Does[c.question][at] != "" {

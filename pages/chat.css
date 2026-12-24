@@ -1,8 +1,7 @@
   /* Chat reads as a conversation: his words on the right, the orchestrator's on the left, the box pinned above the tabs. */
-  [data-page=Chat] main > article { display: grid; gap: 10px; padding: 0; background: none; border: 0; box-shadow: none; }
+  [data-page=Chat] #exchanges > article { display: grid; gap: 10px; padding: 0; background: none; border: 0; box-shadow: none; }
   [data-page=Chat] article .answer { justify-self: end; max-width: 82%; margin: 0; padding: 10px 14px; border-radius: 18px 18px 6px 18px; background: var(--go); color: #fff; font-weight: 500; }
   [data-page=Chat] article .reply, [data-page=Chat] article .empty { justify-self: start; max-width: 88%; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 18px 18px 18px 6px; background: var(--card); text-align: left; }
   [data-page=Chat] main > form:has(textarea) { position: sticky; bottom: var(--bar); grid-template-columns: minmax(0, 1fr) auto; align-items: end; padding: 10px 0; background: var(--paper); }
   [data-page=Chat] main > form:has(textarea) textarea { min-height: 48px; max-height: 40vh; field-sizing: content; border-radius: 24px; background: var(--card); resize: none; }
   [data-page=Chat] main > form button { width: auto; padding: 0 20px; border-radius: 24px; }
-  [data-page=Chat] main > form:first-child { justify-items: end; }

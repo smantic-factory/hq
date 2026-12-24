@@ -1,6 +1,9 @@
 {{define "chat"}}{{template "head" "Chat"}}
 <main>
-{{with .Last}}<form method="post" action="/chat"><button name="clear" value="{{.}}" class="quiet">Clear the conversation</button></form>{{end}}
+{{with .Last}}<details class="end">
+  <summary>Clear the conversation</summary>
+  <form method="post" action="/chat"><p>The messages leave this page and the orchestrator's view. A principle stated in them is still kept.</p><button name="clear" value="{{.}}" class="stop">Clear the conversation</button></form>
+</details>{{end}}
 <div id="exchanges" data-live>
 {{range .Exchanges}}
 <article>
