@@ -239,6 +239,7 @@ These are fixed. Do not reopen them. A new decision is a new line at the end of 
 
 - "On my lock screen, I only want to see very concise questions requiring my attention, full sentances." Each push is one short question in a full sentence, saying what `hq` needs from him, and nothing else; a card the orchestrator settles sends none. The card keeps its full detail and asks the same question.
 - "Dont ever cite me a pull request. I probably havent reviewed it yet. Only ask me about absolute outcomes." A push and a card's question ask about an outcome and name no pull request, commit, branch or task number. Asked what a push says when the question written will not do, the orchestrator answered for him: it is written once more, then the fixed "Will you answer a card waiting on hq's Queue?" is sent. The question is the push's title, and its body is empty.
+- Asked whether an idea a loop finds should start as a task on its own, since on 2026-12-20 he chose a card per idea and on 2026-12-23 asked for only high-level issues, he chose "Ask me about each idea": "Each idea stays a card you add or dismiss, as you chose on Dec 20. Its work also comes to you before it merges."
 
 ## Status
 
@@ -499,6 +500,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - **The judge reads his principles** is built: the document and the messages kept as principles are in the judge's prompt. Work that breaks one goes back to its worker with the principle named, work that one leaves to him is risky and his card, and a document `hq` cannot read sends the work to him. Every check on the pull request counts since #88.
 - **CI before any review** is built: work on a repository a person owns and `hq`'s login does not is pushed to the login's fork, and its pull request comes from there. GitHub runs a fork's checks with no secrets, so a workflow change is checked before the judge or his card, as all other work is. Left: a fork's pull request checked on ripper, in smantic/hq and in smantic/homelab once its fork pull request setting is on.
 - **What he sees** is built: the top of the Tasks page shows each repository's goals, how many are met, and where each stands with its last task's number and the points its tasks used. Every card already pushed the moment it opened. Tasks that closed, goals met and reviews of `hq`'s work are told once each evening, at 6 PM in `hq`'s time zone, in a digest on the Log that sends no push. Left: a real goal and digest seen on his phone from ripper.
+- **The loops** are built: with each review of `hq`'s work, daily and at his tap on Look for improvements now, a design and UX, a readable code and a security loop each read every repository with a goals.md at each new commit, in a clone where workers run, with tools that only read. Each gives at most one idea, a proposal card with the budget it recommends, which a task added from it keeps, and that task's work merges only with him. The review is told how many closed tasks merged with no card he answered, starts its entry with that count, proposes what raises it most and names tasks whose work a later task had to repair. The evening digest lists each loop that ran. Left: loops seen proposing on ripper.
 
 ### Smaller pieces
 
@@ -632,6 +634,9 @@ Claude made these. They are his to overrule. A new call is a new line at the end
 - The digest tells of a goal met only through the task that met it. A goal met at its first reading or by other work shows as met on the Tasks page only.
 - A digest with nothing to tell is not logged.
 - The digest's entry on the Log leads with its counts, such as "2 tasks closed, 1 goal met", and lists its lines under them.
+- The loops read only repositories with a goals.md, so their ideas serve goals he wrote. They run with the review, on its schedule and its tap, rather than on a schedule of their own.
+- Each loop reads each commit once, and a repository whose share is used up is not read. Each loop's turn may spend 2 dollars and run 10 minutes, and counts against no budget or share.
+- A task counts as finished with no help from him when it merged by `hq`'s own rule and he answered none of its cards. The Approve an agent's task needs is not help. A regression is not counted in code: the review is asked to name tasks a later task had to repair.
 
 ## Risks
 
