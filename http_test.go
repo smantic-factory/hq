@@ -157,12 +157,13 @@ func TestLogEntryLeadsWithTheStartOfWhatWasAsked(t *testing.T) {
 
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {id}, "q0other": {"Yes, staging only."}}).status)
 
-	// The entry is closed until it is tapped: the answer and the start of what was asked show, the whole of it does not.
+	// The entry is closed until it is tapped: the answer and the first line of what was asked show, cut to the width of
+	// the page. The rest of what was asked shows once it is tapped.
 	asked := report
 	log := page(started, cookie, "/log").body
 	assert.Contains(t, log, "<summary>")
 	assert.Contains(t, log, `<p class="answer">Yes, staging only.</p>`)
-	assert.Contains(t, log, `<p class="about">`+asked[:80]+`</p>`)
+	assert.Contains(t, log, `<p class="about">`+asked+`</p>`)
 	assert.Contains(t, log, "<pre>"+asked+"\n\nWhy this is yours to decide: Only you can say.</pre>")
 	next(t, turns)
 }
@@ -503,6 +504,7 @@ var axe string
 // pages lists each page of hq's with the name its pictures take.
 var pages = []struct{ path, name string }{
 	{"/", "queue"}, {"/tasks", "tasks"}, {"/workers", "workers"}, {"/log", "log"}, {"/chat", "chat"}, {"/principles", "principles"},
+	{"/nowhere", "missing"},
 }
 
 // screens are the sizes each page is drawn at: a phone as narrow as WCAG's rule on reflow asks a page to fit, and a laptop.
@@ -593,6 +595,16 @@ func drawn(t *testing.T, checked bool) map[string][]byte {
 					overflow, err := chromedp.Run(tab, chromedp.Evaluate[int](`document.documentElement.scrollWidth - innerWidth`))
 					require.NoError(t, err)
 					assert.LessOrEqual(t, overflow, 0)
+					// Answers side by side start their names on the same line.
+					uneven, err := chromedp.Run(tab, chromedp.Evaluate[[]string](`const rows = {}; `+
+						`for (const button of document.querySelectorAll("form > button")) { const name = button.firstChild; `+
+						`if (!button.offsetParent || name?.nodeType !== Node.TEXT_NODE || !name.textContent.trim()) continue; `+
+						`const drawn = document.createRange(); drawn.selectNodeContents(name); `+
+						`(rows[button.getBoundingClientRect().top] ??= []).push([name.textContent.trim(), drawn.getBoundingClientRect().top]); } `+
+						`Object.values(rows).filter(row => new Set(row.map(([, top]) => Math.round(top))).size > 1)`+
+						`.map(row => row.map(([name]) => name).join(" and "))`))
+					require.NoError(t, err)
+					assert.Empty(t, uneven)
 					// Each place the Tab key lands shows that it has the focus.
 					var unseen []string
 					for range 40 {
@@ -1174,6 +1186,23 @@ func TestQueueOffersNotificationsUntilTheDeviceSubscribes(t *testing.T) {
 	assert.NotContains(t, after, `data-key=`)
 }
 
+func TestQueueShowsWhatWaitsOnTheUserBeforeWhatSetsUpTheDevice(t *testing.T) {
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+	held := ask(started, outsideAsk)
+	id := waitForCard(t, started, cookie, "Move the media stack to lime?")
+
+	queue := page(started, cookie, "/").body
+
+	// The card comes first. Turning on notifications and pairing another device come after it.
+	asked, notify, another := strings.Index(queue, "Move the media stack to lime?"), strings.Index(queue, `<button id="notify"`), strings.Index(queue, "Pair another device")
+	require.NotEqual(t, -1, asked)
+	assert.Less(t, asked, notify)
+	assert.Less(t, notify, another)
+	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {id}, "q0": {"Move it"}}).status)
+	assert.Equal(t, "Move it", await(t, held).body)
+}
+
 func TestSubscribeIsValidated(t *testing.T) {
 	started := start(t, t.TempDir(), t.TempDir())
 	cookie := pair(t, started)
@@ -1225,7 +1254,7 @@ func TestUnpairedDeviceIsShownThePairingForm(t *testing.T) {
 	started := start(t, t.TempDir(), t.TempDir())
 
 	// Whichever page it opens, it is shown the form, with no tabs: none of them opens until it is paired.
-	for _, path := range []string{"/", "/tasks", "/workers", "/chat", "/log", "/principles"} {
+	for _, path := range []string{"/", "/tasks", "/workers", "/chat", "/log", "/principles", "/nowhere"} {
 		shown := page(started, "", path)
 
 		assert.Equal(t, http.StatusUnauthorized, shown.status)
@@ -1251,6 +1280,17 @@ func TestUnpairedDeviceIsShownThePairingForm(t *testing.T) {
 	assert.Contains(t, opened.body, "</form>\n  <p class=\"error\" role=\"alert\">"+refusal+"</p>")
 	// The form submits the code the same way the printed link does.
 	assert.Equal(t, http.StatusOK, page(started, pair(t, started), "/").status)
+}
+
+func TestAddressWithNoPageSaysSoUnderThePagesTabs(t *testing.T) {
+	started := start(t, t.TempDir(), t.TempDir())
+	cookie := pair(t, started)
+
+	shown := page(started, cookie, "/queue")
+
+	assert.Equal(t, http.StatusNotFound, shown.status)
+	assert.Contains(t, shown.body, `<nav aria-label="Pages">`)
+	assert.Contains(t, shown.body, `<p class="empty">hq has no page at this address. <a href="/">The Queue</a> shows what waits on you.</p>`)
 }
 
 func TestScannedPairingLinkFillsInTheCode(t *testing.T) {
