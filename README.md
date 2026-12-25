@@ -202,6 +202,8 @@ A push names the task's repository, for example "shop", and asks one short quest
 
 A tap on a notification opens only a page of `hq`'s own. A notification that names any other address opens the Queue.
 
+A line longer than 100 characters is cut after its last whole word that fits, and ends with "…".
+
 The Claude sign-in on the machine `hq` runs on ends on a set date, and using it does not move that date. Each run of `claude` there says when it ends. From ten days before, the Queue page says at the top when it ends and that you should sign in again on that machine, and `hq` sends one push for that date, which asks whether you can sign in again before then. `hq` keeps the date only in memory and learns it again at the next run after a restart.
 
 Nothing else pushes: your lock screen is for what needs you. A task that closes, a goal that is met and what a review of `hq`'s work found are told in one digest each evening, at 6 PM in `hq`'s time zone, on the Log page. A task the review proposes is a card, and pushes as one. The digest's entry counts what happened since the last digest, such as "3 tasks closed, 1 goal met, 1 review ran". Under that it lists each task that closed, newest first, with how it closed and the goal it met, then each review of `hq`'s work with the start of what it found and how many tasks it proposed. With nothing to tell, no digest is logged.
@@ -209,6 +211,8 @@ Nothing else pushes: your lock screen is for what needs you. A task that closes,
 A digest that did not go while `hq` was off goes when `hq` starts that same evening, or else with the next evening's, never in the morning. Each tells of all that happened since the last one, and the first of the 24 hours before it. Change the time with `-digest`.
 
 The digest also lists each loop that read a repository, after the reviews: the repository, the time and what the loop found. Its count says how many ran, such as "3 loops ran". An idea a loop proposes is a card, and pushes as one.
+
+The digest tells a long task, or a long report, up to its last whole word in 300 characters, and ends it with "…".
 
 A tap on a card's notification opens the Queue at that card, with its heading clear of the tabs. A place the Tab key lands scrolls clear of them too.
 
@@ -469,6 +473,7 @@ A worker's question links its task's pull request too, while that pull request i
 - The Tasks page does not offer the login's forks: they hold the work `hq` pushes.
 - `hq` fetches `origin` before it checks what a merge brought in, so a merge of what reached GitHub while the worker ran is pushed.
 - A git command that fails because another git in the same repository moved a ref meanwhile, as two tasks' fetches that overlap can, is run again the same way as one that cannot reach `origin`.
+- Work held back because of commits that are only in your copy of a repository comes with what to do: push them from there, then tap Accept. The card names the repository, not its folder, and says "your copy" where git would say `origin`. A push or merge off GitHub that is refused says so in the same words: "the remote repository refused the push", or "your copy of greet did not take the work".
 
 ### Conflicts GitHub tells hq of
 
@@ -502,6 +507,7 @@ Then it lists the machines that run workers. The machine `hq` runs on comes firs
 - How many agents are working shows under the page's title, in the same grey line as the count on the Queue and Tasks pages.
 - With no agent, the page says "No agent is working" once, with no count. With agents that all wait on you, the count reads "1 agent waiting on you", not "0 agents working".
 - With no agent while tasks are open, such as tasks that wait for the weekly limit to reset, it says "The Tasks page says what each open task waits for." With no open task, it says to add one.
+- A call that has no words of its own shows in plain words, never as a command, a search pattern or a tool's name: "Searching the files", "Running a command" for a command the agent did not describe, and "Working" for a tool `hq` does not know.
 
 ### Budgets
 
@@ -551,6 +557,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - A worker, the orchestrator that sums up a card or asks about a task, and the Chat page's replies never cite a pull request or its number to you: each says what the work does or will do.
 - The summary that leads a card, and a question asked before a worker starts, are asked for plain text to read at a glance: no Markdown, no file path, flag, commit or error code, and the question first. A summary is asked to keep to 40 words. A worker is asked not to write "Recommended" in an option, since the card marks it.
 - The Log shows the orchestrator's and the judge's answers, and a verdict kept from you, without those marks too. An answer of yours shows as you wrote it.
+- A worker is asked not to say in its report whether its work is pushed or merged. `hq` does both after the report, and the card says where the work stands, so a report that said "not pushed" would be out of date by the time you read it.
 
 #### `question`
 
@@ -1204,3 +1211,5 @@ The sample also has a failure card and the card of a task an agent added, so bot
 axe-core does not measure the hint words in a box, which are the only words some boxes show, such as "Something else". The test measures each against its box and fails under 4.5 to 1. They are drawn in the same grey as other quiet text.
 
 A box with no label of its own, such as "Something else" on a card, is spoken by a name that holds the words it shows, so a voice command that says them reaches it. The test fails on one that is not.
+
+On the pictures each time reads as its page words it, at one fixed moment, such as "waiting 4 minutes" on a card and "added Dec 24 at 12:00 PM" on a task, so the same look draws the same bytes and the judge sees what you would.
