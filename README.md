@@ -486,6 +486,7 @@ Then it lists the machines that run workers. The machine `hq` runs on comes firs
 - An agent that has not called a tool yet in this run shows as "Thinking".
 - When Temporal does not answer, what went wrong, in its own words, is under Details.
 - How many agents are working shows under the page's title, in the same grey line as the count on the Queue and Tasks pages.
+- With no agent, the page says "No agent is working" once, with no count. With agents that all wait on you, the count reads "1 agent waiting on you", not "0 agents working".
 
 ### Budgets
 
@@ -999,6 +1000,8 @@ In a worktree of a repository on GitHub, the `origin/` branches are GitHub's, as
 
 A Log entry shows its answer and the first line of what was asked, with a mark at its side, as Closed tasks on the Tasks page have. Tap it to read all of what was asked.
 
+On a device with notifications on, a page opened while `hq` cannot be reached, as from an alert while it restarts, says "hq cannot be reached" in place of the browser's error. It tries again every few seconds and shows what you opened, at the card an alert named, once `hq` answers.
+
 ## Limits
 
 - Without `-temporal`, cards do not survive an `hq` restart. Each open task's worker is run once more to give its result again, and the orchestrator settles that result again: one worker turn per open task, plus a test run and a judge turn, or an answer turn, and a push for what it leaves to you. The count of send-backs starts again too, so a task that fails its tests can take three more turns before you see it.
@@ -1171,3 +1174,5 @@ The sample sets a share on the Workers page, so the Log page is drawn and checke
 The sample also has a failure card and the card of a task an agent added, so both are drawn and checked.
 
 axe-core does not measure the hint words in a box, which are the only words some boxes show, such as "Something else". The test measures each against its box and fails under 4.5 to 1. They are drawn in the same grey as other quiet text.
+
+A box with no label of its own, such as "Something else" on a card, is spoken by a name that holds the words it shows, so a voice command that says them reaches it. The test fails on one that is not.
