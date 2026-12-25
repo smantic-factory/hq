@@ -507,6 +507,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /workers", s.workerPage)
 	mux.HandleFunc("GET /chat", s.chatPage)
 	mux.HandleFunc("GET /{$}", s.queue)
+	mux.HandleFunc("GET /", s.missing)
 	mux.HandleFunc("GET /artifact/{card}/{index}", s.artifact)
 	mux.HandleFunc("GET /events", s.events)
 	// The cookie is sent by any page on a sibling port or host of the same site, so only same-origin posts pass.
@@ -1539,6 +1540,7 @@ type shownCard struct {
 	Subject   string     `json:"subject"`
 	Created   time.Time  `json:"created"`
 	Link      string     `json:"link,omitempty"`
+	Notes     []string   `json:"notes,omitempty"`
 	Questions []string   `json:"questions,omitempty"`
 	Options   [][]string `json:"options,omitempty"`
 	Does      [][]string `json:"does,omitempty"`
@@ -1553,7 +1555,7 @@ func listCards(cards []*held, number map[string]int, text map[string]string) []s
 	for _, card := range cards {
 		listed := shownCard{
 			ID: card.ID, Kind: card.Kind, Where: card.Where(), Number: number[card.Session], Task: text[card.Session],
-			Subject: card.Subject, Created: card.Created, Link: card.Link, Artifacts: len(card.Artifacts),
+			Subject: card.Subject, Created: card.Created, Link: card.Link, Notes: card.Notes(), Artifacts: len(card.Artifacts),
 		}
 		for _, asked := range card.Choices {
 			labels, does := []string{}, []string{}
@@ -4262,6 +4264,15 @@ func stranger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render(w, http.StatusUnauthorized, "pair", map[string]string{"Code": r.URL.Query().Get("code")})
+}
+
+// missing tells a paired device, in words and under the pages' tabs, that hq has no page at the address it opened.
+func (s *server) missing(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.paired(r); !ok {
+		stranger(w, r)
+		return
+	}
+	render(w, http.StatusNotFound, "missing", nil)
 }
 
 // policy is the content security policy of every page.

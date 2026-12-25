@@ -36,7 +36,7 @@ A new test goes in the test file of the code file it tests, after the test close
 Each page's markup is a file of its own in `pages/`, which `http.go` reads whole. Every page loads the same `pages.css` and `pages.js`, which hq serves as files, so a page runs only hq's own script.
 
 - `pages/page.html`: the head and the tabs every page shares.
-- `pages/queue.html`, `tasks.html`, `workers.html`, `chat.html`, `log.html`, `principles.html` and `pair.html`: that page alone. The Queue's cards are in `queue.html`, a task's chips in `tasks.html`.
+- `pages/queue.html`, `tasks.html`, `workers.html`, `chat.html`, `log.html`, `principles.html`, `pair.html` and `missing.html`, the page for an address hq has none at: that page alone. The Queue's cards are in `queue.html`, a task's chips in `tasks.html`.
 - `pages.css` and `pages.js`: a new rule or function goes after the one for the element closest to it, never at the end of the file.
 
 A header or other line that lists items holds one item a line, so tasks that change different items change different lines. Each item's line starts with `{{-`, which drops the line break before it, so the page reads as before: `{{- if .Model}} <span>{{.Model}}</span>{{end}}`. An item that always shows starts with `{{- " "}}` for its space, and the last line is `{{- ""}}</header>`. Add an item after the one closest to it in meaning, not at the end.

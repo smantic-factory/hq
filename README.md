@@ -168,6 +168,8 @@ Devices are not named, so one cannot be removed alone. To unpair them all, stop 
 
 A device let in through Tailscale is let in for as long as Tailscale says it is yours. To shut it out, remove it from the tailnet.
 
+An address `hq` has no page at says so on a paired device, under the pages' tabs, with a link to the Queue. An unpaired device is shown the pairing form there too.
+
 ## Sign in with Tailscale
 
 With `-tailscale <name>`, `hq` joins your tailnet as a machine of that name. On its HTTPS address, Tailscale tells it which user each device belongs to. A device of the user who signed `hq`'s machine in is let in at once, with no code and no cookie. That is every phone, laptop or Chromebox signed in to Tailscale as you. Any other user's device, a tagged machine or a shared one gets the pairing form, and only a code lets it in. The port `hq` listens on still lets in a paired device only.
@@ -699,9 +701,11 @@ A worker on that machine is let in the same way, cookie or not, so the passphras
 
 A card's pictures and videos are not shown in the terminal: it says how many there are, and the Queue page shows them. A task added here cannot name a machine. A link to review on GitHub is shown as text.
 
-What a proposal of the review says should stop is not shown in the terminal either. The Queue page shows it.
+A proposal of the review shows under its text what should stop once its task is done, the points it may use and what the last review could not verify, as on the Queue page.
 
 A card shows its task's number in the list and above its text. The task's text, the heading over the answers and, once you press Enter, what each answer does show as on the Queue page.
+
+When `hq` cannot be reached, the status line says so and that the cards may be out of date. It says when `hq` answers again. An answer or a task that could not be sent stays open with what you typed: press Enter to send it again.
 
 ### Merging
 
