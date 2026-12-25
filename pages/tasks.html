@@ -1,7 +1,7 @@
 {{define "took"}}
   {{- with .Turns}} <span>{{.}} {{if eq . 1}}turn{{else}}turns{{end}}</span>{{end}}
   {{- template "spent" .}}
-  {{- with .Sent}} <span>sent back {{.}}</span>{{end}}
+  {{- with .Sent}} <span>sent back {{if eq . 1}}once{{else}}{{.}} times{{end}}</span>{{end}}
   {{- with .Waited}} <span>waited on you {{elapsed .}}</span>{{end}}
 {{- end}}
 
