@@ -2479,7 +2479,8 @@ func (s *server) apportion(w http.ResponseWriter, r *http.Request) {
 		total += math.Round(percent * 100)
 	}
 	if err == nil && total > 10000 {
-		err = fmt.Errorf("the shares add up to %g%%, more than the whole weekly limit", total/100)
+		err = fmt.Errorf("the shares add up to %g%%, more than the whole weekly limit. Lower them to 100%% or less in all",
+			total/100)
 	}
 	for dir, share := range changed {
 		if err != nil {
@@ -2687,8 +2688,12 @@ func (s *server) talk(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := uuid.Parse(r.PostForm.Get("id"))
 	message := strings.TrimSpace(r.PostForm.Get("message"))
-	if err != nil || message == "" {
+	switch {
+	case err != nil:
 		http.Error(w, "bad message", http.StatusBadRequest)
+		return
+	case message == "":
+		http.Error(w, "the message is empty. Type what you need from the orchestrator", http.StatusBadRequest)
 		return
 	}
 	exchange := entry{ID: id.String(), Kind: "chat", Created: time.Now().UTC(), Subject: message}
@@ -4117,13 +4122,12 @@ func (s *server) cloned(ctx context.Context, machine, dir string) error {
 	defer stop()
 	_, err := s.run(limited, machine, "", dir, "", "git", "rev-parse", "--git-dir")
 	switch {
-	case machine != "" && (!filepath.IsAbs(dir) || err != nil):
-		return fmt.Errorf(
-			"%q is not the full path of a git repository on %s: %w",
-			dir,
-			machine,
-			cmp.Or(err, errors.New("give the full path")),
-		)
+	case machine != "" && !filepath.IsAbs(dir):
+		return fmt.Errorf("%q is not the full path of a git repository on %s. "+
+			"Clone it there first, then give that folder, such as /home/you/project", dir, machine)
+	case machine != "" && err != nil:
+		return fmt.Errorf("%q is not the full path of a git repository on %s. "+
+			"Clone it there first, then give that folder, such as /home/you/project. "+wentWrong+"%w", dir, machine, err)
 	case !filepath.IsAbs(dir) || err != nil:
 		return fmt.Errorf("%q is not the full path of a git repository on this machine. "+
 			"Clone it here first, then give that folder, such as /home/you/project", dir)

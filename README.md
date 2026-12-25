@@ -240,6 +240,8 @@ A repository on GitHub that cannot be cloned, such as one whose name is mistyped
 
 On the Tasks page a task's checklist shows under its text, after the line "hq checks the work against this list:".
 
+The count of open tasks sits just above their list, under the form, nearer to the list than to the form.
+
 ### A task as a workflow
 
 With `-temporal`, every task is a Temporal workflow named `task/<task id>`, whether it runs beside `hq` or on another machine. The workflow holds where the task stands: at a worker's turn, at the settling of its result, or waiting on your card. Each of those is one step, which `hq` carries out.
@@ -286,6 +288,7 @@ What is different for such a task:
 - A worker's turn there is a Temporal workflow of its own, named by the task's id. If `hq` dies without stopping it, the next `hq` joins that turn while it is still running and reads its result. A turn that had already finished is run again.
 - A runner cut off for more than ten minutes fails the turn, yet its worker runs on until the runner is back. A Retry in that time puts two workers in one worktree.
 - Anyone the Temporal server takes calls from can run commands as you on every machine with a runner, and read every prompt and diff. Keep it on the tailnet, for those machines only, and have it take calls only with a certificate.
+- A folder that is not a git repository there is refused beside the form, which says to clone it there first and give that folder, with what git said under Details.
 
 ### Temporal that checks who calls it
 
@@ -484,6 +487,7 @@ Under Budgets on the Workers page, give each repository that has had a task a sh
 - The Tasks page shows what each task used, such as "used 3.2 of 10 points", or "used 3.2 points" for a task with no budget.
 - Points are what a task cost in dollars, at what a point had cost when it was spent. Until a run has said how much of the week it used, nothing counts toward a budget and no budget is held to.
 - A GitHub repository that tasks used in two folders shows once, here and in the list of repositories on the Tasks page, as the folder its latest task used. A share set before for the other folder still holds for its tasks.
+- Shares that add up to more than 100% are refused beside the form, which says to lower them.
 
 ### Cards
 
@@ -842,6 +846,8 @@ The page shows a reply as it is, so the orchestrator is asked to reply in plain 
 
 A task it could not add in a repository no task has used shows under its reply as "Not added", with the repository's name and the Tasks page to add the first one on.
 
+A message of only spaces is refused beside the box, which says to type what you need.
+
 ### Goals
 
 A repository can keep your goals for it in `goals.md`, at its root. Each goal starts at a heading of level two and runs to the next one. A line of its own that reads `Check:` and then a command between backquotes says how to tell the goal is met: the command passes. Text before the first such heading is not a goal.
@@ -949,6 +955,8 @@ Turn on notifications says why when it cannot: the browser has no notifications 
 A page with nothing to show says what you can do, such as "No open tasks. Add one above, in your own words."
 
 What failed, in its own words, follows "What went wrong:" under Details, wherever a page shows it: on a refused form, a failure card, a failed reply on the Chat page, the Queue's line about your commandments and the Workers page.
+
+While a form waits on `hq`, as the essay does for minutes, its buttons dim, so a tap shows it was taken.
 
 Each worktree is a clone made with `git clone --no-local`, so it shares no git folder and no object file with the repository. `hq` runs its own git in the repository only, and reads a worker's commit by fetching it from the worktree, which runs none of the hooks or settings a worker can put in the worktree's git folder. git runs inside a worktree only where its worker runs: to make it, to see whether the worker left files uncommitted, and to leave a conflict open. With `-workers`, that is the workers' container, so nothing a worker writes in its worktree runs in `hq`'s.
 
@@ -1116,3 +1124,7 @@ On GitHub, each pull request and each push to `main` runs `golangci-lint` with t
 The same workflow runs `.github/scripts/check-comments`, which fails on a comment over two lines or one naming a ticket, and `deadcode -test ./...`, which fails on a function nothing reaches.
 
 `TestEveryPageWorksOnAPhoneAndForEveryone` draws every page in Chromium, on a 320-pixel phone and a 1280-pixel desktop, with sample tasks and cards. It fails on what axe-core finds under WCAG 2.2 A and AA, such as contrast, target size and labels, on a page that scrolls sideways, and on a focus that shows no outline. It needs Chromium or Chrome on `PATH`. `.github/scripts/screens <folder>` runs it and saves the pictures there. Under the race detector the tests take longer than `go test`'s default ten minutes, so CI's script gives them twenty.
+
+One sample repository has a long name with no place to break, so a page that only fits short names fails it too.
+
+The sample has a repository with a goal, so the Tasks page is drawn and checked with its goals. Each heading's first chip or name starts at its edge, and a count sits nearer the list it counts than what is above it.

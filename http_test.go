@@ -540,7 +540,10 @@ func drawn(t *testing.T, checked bool) map[string][]byte {
 	t.Helper()
 	turns := agents(t)
 	store := t.TempDir()
-	started := start(t, store, t.TempDir())
+	// A repository's goals show on the Tasks page, here one met from the start.
+	planned, counted := named(t, "garden"), filepath.Join(t.TempDir(), "read")
+	goals(t, planned, counted)
+	started := start(t, store, t.TempDir(), "-repo", planned)
 	cookie := pair(t, started)
 	commandments := "# Commandments\n"
 	for rule := range 30 {
@@ -551,7 +554,8 @@ func drawn(t *testing.T, checked bool) map[string][]byte {
 	begin(t, turns, assign(t, started, cookie, greeting, named(t, "greet"))).print <- typed(askResult)
 	waitForCard(t, started, cookie, "Which mark should the greeting end with?")
 	asking(t, turns, started, cookie, named(t, "shop"))
-	reviewed := begin(t, turns, assign(t, started, cookie, greetingTask, named(t, "notes")))
+	// A repository whose name has no place to break still fits the narrowest phone.
+	reviewed := begin(t, turns, assign(t, started, cookie, greetingTask, named(t, "familyrecipesandhouseholdnotesarchive")))
 	commit(t, reviewed.dir, "greet.go", greetingCode)
 	// A report longer than a card shows at once is scrolled inside it.
 	report, err := json.Marshal(map[string]any{"status": "done", "report": strings.Repeat("go test ./... passes.\n", 40), "options": []string{}})
@@ -561,6 +565,9 @@ func drawn(t *testing.T, checked bool) map[string][]byte {
 	sent := say(started, cookie, uuid.New().String(), "Keep every page usable on a phone.")
 	next(t, turns).print <- typed(noted)
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
+	require.Eventually(t, func() bool {
+		return strings.Contains(page(started, cookie, "/tasks").body, "<b>garden</b> <span>1 goal, 1 met</span>")
+	}, patience, tick)
 	tab := browser(t, started, cookie)
 	// Each page records what its content security policy refused, from before its first line runs.
 	_, err = chromedp.Call(tab, chromepage.AddScriptToEvaluateOnNewDocument, chromepage.AddScriptToEvaluateOnNewDocumentParams{
@@ -605,6 +612,22 @@ func drawn(t *testing.T, checked bool) map[string][]byte {
 						`.map(row => row.map(([name]) => name).join(" and "))`))
 					require.NoError(t, err)
 					assert.Empty(t, uneven)
+					// A heading's first chip or name starts at its edge, with no blank space before it.
+					indented, err := chromedp.Run(tab, chromedp.Evaluate[[]string](`[...document.querySelectorAll("article header")]`+
+						`.filter(header => header.offsetParent).filter(header => { const starts = [...header.children]`+
+						`.map(part => part.getBoundingClientRect()).filter(box => box.width).map(box => box.left); `+
+						`return starts.length && Math.min(...starts) - header.getBoundingClientRect().left > 1; })`+
+						`.map(header => header.textContent.trim())`))
+					require.NoError(t, err)
+					assert.Empty(t, indented)
+					// A page's count sits right above the list it counts, nearer to it than to what is above.
+					apart, err := chromedp.Run(tab, chromedp.Evaluate[string](`(() => { const summary = document.getElementById("summary"), `+
+						`count = summary?.querySelector(".status"); if (!count) return ""; `+
+						`const list = summary.nextElementSibling.querySelector("article"), above = summary.previousElementSibling, `+
+						`drawn = count.getBoundingClientRect(); return list && (!above || list.getBoundingClientRect().top - drawn.bottom < `+
+						`drawn.top - above.getBoundingClientRect().bottom) ? "" : count.textContent })()`))
+					require.NoError(t, err)
+					assert.Empty(t, apart)
 					// Each place the Tab key lands shows that it has the focus, and is not under the tabs.
 					var unseen []string
 					for range 40 {
@@ -1514,6 +1537,26 @@ func TestRefusedFormSaysWhatToDoAndFoldsWhatFailedUnderDetails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "First task", typed)
 	assert.Empty(t, turns)
+}
+
+func TestSentFormShowsItIsWorkingUntilHqAnswers(t *testing.T) {
+	turns := agents(t)
+	store := t.TempDir()
+	started := start(t, store, t.TempDir())
+	cookie := pair(t, started)
+	require.NoError(t, os.WriteFile(filepath.Join(store, "principles", "COMMANDMENTS.md"), []byte(sleepFile), 0o600))
+	tab := browser(t, started, cookie)
+	limited, stop := context.WithTimeout(tab, patience)
+	defer stop()
+
+	// The essay is written while the form waits, so the form shows that it is working until the orchestrator is done.
+	require.NoError(t, chromedp.Do(limited, chromedp.Navigate(started.url+"/principles"),
+		chromedp.Click(chromedp.CSS(`button[name=essay]`)), chromedp.WaitVisible(chromedp.CSS(`form[aria-busy=true] button[name=essay]`))))
+	next(t, turns).print <- typed(`{"essay":"You want tests that never wait on the clock."}`)
+	require.NoError(t, chromedp.Do(limited, chromedp.WaitVisible(chromedp.CSS(`p.reply`))))
+	busy, err := chromedp.Run(limited, chromedp.Evaluate[bool](`document.querySelector('[aria-busy]') !== null`))
+	require.NoError(t, err)
+	assert.False(t, busy)
 }
 
 func TestPageSaysWhenHqCannotBeReached(t *testing.T) {
@@ -3326,8 +3369,8 @@ func TestTaskOnAnotherMachineIsRefusedWhenItsRepositoryCannotBeFound(t *testing.
 		wantErr string
 	}{
 		{name: "a machine with no runner", form: url.Values{"id": {fresh}, "text": {greeting}, "dir": {repo}, "machine": {"ripper"}}, wantErr: "no runner on ripper took the command. Start one there with: hq -temporal <address> -runner ripper"},
-		{name: "a directory that is not a repository there", form: url.Values{"id": {fresh}, "text": {greeting}, "dir": {plain}, "machine": {"lime"}}, wantErr: " is not the full path of a git repository on lime: git: exit status 128"},
-		{name: "a directory given by a relative path", form: url.Values{"id": {fresh}, "text": {greeting}, "dir": {"."}, "machine": {"lime"}}, wantErr: " is not the full path of a git repository on lime"},
+		{name: "a directory that is not a repository there", form: url.Values{"id": {fresh}, "text": {greeting}, "dir": {plain}, "machine": {"lime"}}, wantErr: " is not the full path of a git repository on lime. Clone it there first, then give that folder, such as /home/you/project. What went wrong: git: exit status 128"},
+		{name: "a directory given by a relative path", form: url.Values{"id": {fresh}, "text": {greeting}, "dir": {"."}, "machine": {"lime"}}, wantErr: " is not the full path of a git repository on lime. Clone it there first, then give that folder, such as /home/you/project"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := request(context.Background(), http.MethodPost, started.url+"/tasks", "Cookie", cookie, test.form.Encode())
@@ -3362,7 +3405,7 @@ func TestTaskAndMessageFormsAreValidated(t *testing.T) {
 		{name: "a task whose id is not a UUID", path: "/tasks", form: url.Values{"id": {"../asks/x"}, "text": {greeting}, "dir": {repo}}, wantErr: "bad task id"},
 		{name: "a cancel for a task that does not exist", path: "/tasks", form: url.Values{"cancel": {fresh}}, wantErr: fresh},
 		{name: "a cancel whose id is a path", path: "/tasks", form: url.Values{"cancel": {"../asks/x"}}, wantErr: "bad id"},
-		{name: "a message with no text", path: "/chat", form: url.Values{"id": {fresh}, "message": {" "}}, wantErr: "bad message"},
+		{name: "a message with no text", path: "/chat", form: url.Values{"id": {fresh}, "message": {" "}}, wantErr: "the message is empty. Type what you need from the orchestrator"},
 		{name: "a message whose id is not a UUID", path: "/chat", form: url.Values{"id": {"../asks/x"}, "message": {"What is open?"}}, wantErr: "bad message"},
 		{name: "a clear for a message that does not exist", path: "/chat", form: url.Values{"clear": {fresh}}, wantErr: fresh},
 		{name: "a clear whose id is a path", path: "/chat", form: url.Values{"clear": {"../asks/x"}}, wantErr: "bad id"},
@@ -4268,7 +4311,7 @@ func TestShareFormIsValidated(t *testing.T) {
 		{"MoreThanTheWholeLimit", row(repo, "101"), "is not a share of the weekly limit"},
 		{"NotANumber", row(repo, "NaN"), "is not a share of the weekly limit"},
 		{"Infinite", row(repo, "Inf"), "is not a share of the weekly limit"},
-		{"SharesAddUpToMoreThanTheLimit", row(repo, "50"), "the shares add up to 110%, more than the whole weekly limit"},
+		{"SharesAddUpToMoreThanTheLimit", row(repo, "50"), "the shares add up to 110%, more than the whole weekly limit. Lower them to 100% or less in all"},
 		{"RowsDoNotMatch", url.Values{"dir": {repo, other}, "shown": {""}, "share": {"5"}}, "the form's rows do not match"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
