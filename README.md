@@ -556,7 +556,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - A `claude` that was killed (`exit status 143`) is run again first, three times in all and two seconds apart.
 - So is a worker whose session was lost and whose fresh session failed. The card comes only then, and says how many were tried.
 - When: the worker's run reached 1000 turns, the most `hq` gives one run. Retry runs the same turn again in the same session.
-- When: a worker on `hq`'s machine, or on the workers' runner, held its slot and made no call for the time `-quiet` sets, while no card of its task was open. The card names its last call.
+- When: a worker on `hq`'s machine, or on the workers' runner, held its slot and made no call for the time `-quiet` sets, while no card of its task was open. The card leads with how long it has made none, and names its last call under that.
 - On that card, Retry stops the worker and runs the same turn again. Your own text stops it too, and is sent in place of that turn. The card goes by itself when the worker makes a call or its turn ends. `hq` never stops a worker without your tap.
 - When: the task has used its budget, before a worker's turn or because Claude Code stopped the run at what was left of it. The card says how many points it used of how many.
 - On that card, Add raises the budget by as many points as it had, over what the task used, and runs the same turn again. A number you type adds that many instead. Close task ends the task. Other words become the worker's next turn, and the card comes back until you add points.
@@ -577,6 +577,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - The card shows the task, your decision and the review's reason.
 - While it waits, the task's own cards, such as its worker's questions, are hidden from the Queue and send no push.
 - Your answers: Close task closes the task, as on the Tasks page. Keep it, or your own text, keeps the task, and its cards come back.
+- The card leads with the day of your decision that goes against the task. It is on the Log page once you answer it.
 
 ### Review of hq's own work
 
@@ -693,7 +694,7 @@ On a machine signed in to Tailscale as you, with `hq` started with `-tailscale`,
 A worker on that machine is let in the same way, cookie or not, so the passphrase protects nothing there. Tag a machine that runs workers, so that it is not you on the tailnet; there `hq-tui` pairs with a code and keeps its cookie locked by a passphrase.
 
 - ↑ and ↓ choose a card. Enter opens its answers: Allow and Deny for a permission, else the card's options and a box for your own text. Enter sends, Esc goes back.
-- n adds a task: what you want, then its repository. The box starts on the first repository the Tasks page offers, and Tab completes another from that list. It takes a full path or `owner/name` on GitHub, as the Tasks page does.
+- n adds a task: what you want, then its repository. The box starts on the name of the first repository the Tasks page offers, and Tab completes another name from that list. It also takes a repository's full path or `owner/name` on GitHub, as the Tasks page does.
 - Page Up and Page Down scroll a long card. r reloads. q quits.
 
 A card's pictures and videos are not shown in the terminal: it says how many there are, and the Queue page shows them. A task added here cannot name a machine. A link to review on GitHub is shown as text.
@@ -804,6 +805,10 @@ A message still waiting for its reply when `hq` stops is answered at the next st
 
 A task it moves to another repository, with the move a worker's card offers, also closes with `by: orchestrator` in its file. Its copy there waits for your Approve.
 
+When the orchestrator's turn fails, its reply says that it did not answer and that you can send your message again, with what went wrong under that.
+
+The Tasks page marks an open task that has its worker "working", as the Workers page counts it.
+
 ### Goals
 
 A repository can keep your goals for it in `goals.md`, at its root. Each goal starts at a heading of level two and runs to the next one. A line of its own that reads `Check:` and then a command between backquotes says how to tell the goal is met: the command passes. Text before the first such heading is not a goal.
@@ -836,7 +841,7 @@ Work that changes a file named `goals.md`, at the root or in any folder, merges 
 
 A goal's tasks share one budget. The orchestrator gives the first one its budget when it reads it, and each next task starts with that budget and the points the tasks before it used. Once the budget is used, the task asks you for more on its card, so a goal never runs past it without you.
 
-The top of the Tasks page shows each repository's goals as its last reading found them, in the order of its `goals.md`, with how many are met. Each goal shows its heading, the number of its last task with the points its tasks used of their budget, and where it stands: met, not started, or where its last task stands, such as open, waiting on you or closed. A repository whose branch has no `goals.md` shows none.
+The top of the Tasks page shows each repository's goals as its last reading found them, in the order of its `goals.md`, with how many are met. Each goal shows its heading, the number of its last task with the points its tasks used of their budget, and where it stands: met, not started, or where its last task stands, such as working, waiting on you or closed. A repository whose branch has no `goals.md` shows none.
 
 A repository's goals need no first task. On the Tasks page, leave the task empty and pick the repository, or name one on GitHub in the box beside the list. `hq` clones it if it has not, keeps where its goals are, reads them at once and reads them again at each start. Only a paired device may do this, and only on `hq`'s own machine. A repository whose branch has no `goals.md` there is refused, and so is an empty task from an agent with the token.
 

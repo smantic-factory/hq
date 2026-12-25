@@ -1354,7 +1354,7 @@ func TestTaskFromTheTasksPageGoesToAWorkerInItsOwnWorktree(t *testing.T) {
 		"Never deploy, publish or release anything, such as running a deploy or release target, publishing a package or an image, or creating a release or a tag."}}, given.AutoMode)
 	tasks := page(started, cookie, "/tasks").body
 	assert.Contains(t, tasks, "<pre>"+greeting+"</pre>")
-	assert.Contains(t, tasks, "<b>"+filepath.Base(repo)+"</b> <span>open</span>")
+	assert.Contains(t, tasks, "<b>"+filepath.Base(repo)+"</b> <span>working</span>")
 	stored, err := os.ReadFile(filepath.Join(store, "tasks", id+".md"))
 	require.NoError(t, err)
 	assert.Contains(t, string(stored), "id: "+id+"\nkind: task\n")
@@ -1414,8 +1414,13 @@ func TestEnterInACardsBoxSendsOnlyWhatWasTyped(t *testing.T) {
 	// reason shows on the card, just under its answers.
 	limited, stop := context.WithTimeout(tab, patience)
 	defer stop()
+	reason := chromedp.CSS(`[id="` + review + `"] form + [role=alert]`)
 	require.NoError(t, chromedp.Do(limited, chromedp.Navigate(started.url+"/"), chromedp.Focus(box),
-		chromedp.KeyEvent("\r"), chromedp.WaitVisible(chromedp.CSS(`[id="`+review+`"] form + [role=alert]`))))
+		chromedp.KeyEvent("\r"), chromedp.WaitVisible(reason)))
+	// The reason reads as a sentence.
+	shown, err := chromedp.Run(limited, chromedp.Text(reason))
+	require.NoError(t, err)
+	assert.Equal(t, "Choose one answer, or type your own.", shown)
 	assert.Equal(t, review, card(page(started, cookie, "/").body, "go test passes"))
 	// With words in it, Enter sends them, as Send does.
 	require.NoError(t, chromedp.Do(tab, chromedp.SendKeys(box, "End it with a period\r")))
@@ -1512,7 +1517,7 @@ func TestReplyOnAReviewGoesBackToTheWorker(t *testing.T) {
 	again := next(t, turns)
 	assert.Contains(t, again.flags, "--resume\n"+id+"\n")
 	assert.Equal(t, "Use a period instead", again.stdin)
-	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>open</span>")
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>working</span>")
 }
 
 func TestQueueShowsItsCardsWhenATaskFileCannotBeRead(t *testing.T) {
@@ -1643,7 +1648,7 @@ func TestWorkersOptionNamedAcceptDoesNotCloseTheTask(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {asked}, "q0": {"Accept"}}).status)
 
 	assert.Equal(t, "Accept", next(t, turns).stdin)
-	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>open</span>")
+	assert.Contains(t, page(started, cookie, "/tasks").body, "<span>working</span>")
 }
 
 func TestWorkerThatCannotGiveAResultRaisesAFailureCard(t *testing.T) {
@@ -1757,11 +1762,11 @@ func TestWorkerThatGoesQuietGetsACardWhoseAnswerRunsItsTurnAgain(t *testing.T) {
 			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {waitForCard(t, started, cookie, "Which mark should the greeting end with?")}, "q0": {"Period"}}).status)
 			run := next(t, turns)
 			called(t, started, id, "Read", `{"file_path":"/work/greet.go"}`)
-			waitForCard(t, started, cookie, quietNote+"under a second. Its last call: Reading greet.go")
+			waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: Reading greet.go")
 			// A call means it is at work: the card goes, and comes back once it is quiet again.
 			called(t, started, id, "Bash", `{"command":"go test ./...","description":"Run the tests"}`)
 			require.Eventually(t, func() bool { return card(page(started, cookie, "/").body, "Its last call: Reading greet.go") == "" }, patience, tick)
-			quiet := waitForCard(t, started, cookie, quietNote+"under a second. Its last call: Run the tests")
+			quiet := waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: Run the tests")
 			assert.Contains(t, page(started, cookie, "/").body, `<button name="q0" value="Retry">Retry<small>Stops the worker and runs the same turn again.</small></button>`)
 
 			test.form.Set("id", quiet)
@@ -1784,7 +1789,7 @@ func TestQuietCardGoesWhenTheTurnEnds(t *testing.T) {
 	cookie := pair(t, started)
 	id := assign(t, started, cookie, greeting, repository(t))
 	run := begin(t, turns, id)
-	waitForCard(t, started, cookie, quietNote+"under a second. Its last call: none in this turn")
+	waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: none in this turn")
 
 	run.print <- typed(doneResult)
 
@@ -2530,7 +2535,7 @@ func TestOrchestratorResultThatCannotBeReadAddsNothing(t *testing.T) {
 	next(t, turns).print <- typed(`{"tasks":[{"text":"Greet in French","dir":"` + repo + `","quote":"greet in French"}],"principle":true,"reply":7}`)
 
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
-	assert.Contains(t, page(started, cookie, "/chat").body, "The orchestrator did not answer: read claude result")
+	assert.Contains(t, page(started, cookie, "/chat").body, "The orchestrator did not answer. Send your message again to ask once more.\n\nWhat went wrong: read claude result")
 	tasks := page(started, cookie, "/tasks").body
 	assert.Contains(t, tasks, "No open tasks.")
 	assert.NotContains(t, tasks, "<pre>Greet in French</pre>")
@@ -2554,7 +2559,8 @@ func TestMessageIsKeptWhenTheOrchestratorDoesNotAnswer(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, await(t, sent).status)
 	chat := page(started, cookie, "/chat").body
 	assert.Contains(t, chat, `<p class="answer">What is running?</p>`)
-	assert.Contains(t, chat, "The orchestrator did not answer: claude: exit status 22")
+	// The reply says what to do next, then what went wrong.
+	assert.Contains(t, chat, `<p class="reply">The orchestrator did not answer. Send your message again to ask once more.`+"\n\nWhat went wrong: claude: exit status 22")
 }
 
 func TestChatShowsTheReplyWhenItLands(t *testing.T) {
@@ -3793,7 +3799,7 @@ func TestEssayThatCannotBeWrittenKeepsNothing(t *testing.T) {
 		wantErr    string
 	}{
 		{name: "no principles", wantStatus: http.StatusBadRequest, wantErr: "there are no principles to write about"},
-		{name: "a run that fails", principle: true, wantStatus: http.StatusInternalServerError, wantErr: "The orchestrator did not write the essay: "},
+		{name: "a run that fails", principle: true, wantStatus: http.StatusInternalServerError, wantErr: "The orchestrator did not write the essay. Tap the button to try again. What went wrong: "},
 		{name: "an empty essay", principle: true, print: typed(`{"essay":" \n"}`), wantStatus: http.StatusInternalServerError, wantErr: "the essay is empty"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3837,12 +3843,12 @@ func TestPrincipleFormIsValidated(t *testing.T) {
 		wantStatus int
 		wantErr    string
 	}{
-		{name: "an edit with no text", form: url.Values{"id": {message}, "text": {" \r\n"}}, wantStatus: http.StatusBadRequest, wantErr: "the principle is empty"},
-		{name: "a document with no text", form: url.Values{"document": {" \r\n"}}, wantStatus: http.StatusBadRequest, wantErr: "the document is empty"},
-		{name: "an edit of a message that is no principle", form: url.Values{"id": {question}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "no such principle"},
-		{name: "an edit of a principle that does not exist", form: url.Values{"id": {"no-such"}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "no such principle"},
-		{name: "an edit whose id is a path", form: url.Values{"id": {"../principles/COMMANDMENTS"}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "no such principle"},
-		{name: "an edit with no id", form: url.Values{"text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "no such principle"},
+		{name: "an edit with no text", form: url.Values{"id": {message}, "text": {" \r\n"}}, wantStatus: http.StatusBadRequest, wantErr: "The principle is empty. Type its words, or delete it."},
+		{name: "a document with no text", form: url.Values{"document": {" \r\n"}}, wantStatus: http.StatusBadRequest, wantErr: "The document is empty. Type your principles, or reload the page to keep them as they are."},
+		{name: "an edit of a message that is no principle", form: url.Values{"id": {question}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "This principle is no longer kept. Reload the page to see the ones that are."},
+		{name: "an edit of a principle that does not exist", form: url.Values{"id": {"no-such"}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "This principle is no longer kept. Reload the page to see the ones that are."},
+		{name: "an edit whose id is a path", form: url.Values{"id": {"../principles/COMMANDMENTS"}, "text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "This principle is no longer kept. Reload the page to see the ones that are."},
+		{name: "an edit with no id", form: url.Values{"text": {"Merge everything."}}, wantStatus: http.StatusNotFound, wantErr: "This principle is no longer kept. Reload the page to see the ones that are."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := request(context.Background(), http.MethodPost, started.url+"/principles", "Cookie", cookie, test.form.Encode())
@@ -4156,7 +4162,7 @@ func TestTasksAndWorkersPagesLinkEachTaskToItsWorkflow(t *testing.T) {
 	link := `<a href="http://temporal.example:8233/namespaces/default/workflows/task%2F` + id + `">Workflow</a></header>`
 
 	assert.Contains(t, page(started, cookie, "/workers").body, "<span>#1</span> <b>"+filepath.Base(repo)+"</b> "+link)
-	assert.Regexp(t, `<span>open</span> <time>[^<]+</time> `+regexp.QuoteMeta(link), page(started, cookie, "/tasks").body)
+	assert.Regexp(t, `<span>working</span> <time>[^<]+</time> `+regexp.QuoteMeta(link), page(started, cookie, "/tasks").body)
 
 	require.Equal(t, http.StatusSeeOther, cancel(started, cookie, id).status)
 	stopped(t, worker)
@@ -4593,7 +4599,7 @@ func TestReviewOfClosedTasksProposesTasksForTheUserToAdd(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(log, "<article>"))
 	// What the proposal says should stop shows on its card and in the review's entry, and is no part of the task's text.
 	assert.Contains(t, queue, `<p class="about">When it is done, this should stop: Tasks canceled before their first turn ends, 1 of 1</p>`)
-	assert.Contains(t, log, "Say in the worker rules that a task can be canceled\nWhen it is done, this should stop: Tasks canceled before their first turn ends, 1 of 1")
+	assert.Contains(t, log, "Proposed, in acme/greet:\nSay in the worker rules that a task can be canceled\nWhen it is done, this should stop: Tasks canceled before their first turn ends, 1 of 1")
 
 	require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {proposed}, "q0": {"Add task"}}).status)
 
@@ -4817,6 +4823,30 @@ func TestCardSaysHowLongItHasWaitedInWords(t *testing.T) {
 			started := start(t, store, t.TempDir(), "-evaluate", "0")
 
 			waitForCard(t, started, pair(t, started), "Add a lint step", test.want)
+		})
+	}
+}
+
+func TestTaskSaysInWordsHowOftenItsWorkWasSentBack(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		sent string
+		want string
+	}{
+		{name: "work sent back once says once", sent: "1", want: "<span>sent back once</span>"},
+		{name: "work sent back more often says how many times", sent: "2", want: "<span>sent back 2 times</span>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := t.TempDir()
+			// A task that closed earlier, whose work hq sent back to its worker that often.
+			id := uuid.New().String()
+			require.NoError(t, os.MkdirAll(filepath.Join(store, "tasks"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(store, "tasks", id+".md"), []byte("---\nid: "+id+
+				"\nkind: task\ndir: "+repository(t)+"\ncreated: 2026-12-24T09:00:00Z\nanswered: 2026-12-24T11:00:00Z"+
+				"\nby: device\nanswer: Accept\nturns: 3\nsent: "+test.sent+"\n---\n\nFix the typo\n"), 0o600))
+			started := start(t, store, t.TempDir())
+
+			assert.Contains(t, page(started, pair(t, started), "/tasks").body, "<span>3 turns</span> "+test.want)
 		})
 	}
 }
@@ -5140,11 +5170,14 @@ func TestReviewProposesToCloseAnOpenTaskALaterDecisionGoesAgainst(t *testing.T) 
 			assert.Contains(t, queue, `<button name="q0" value="Keep it">Keep it<small>Keeps the task. Its other cards come back.</small></button>`)
 			// The task's own question is hidden until the user answers the card that proposes to close it.
 			assert.Empty(t, card(queue, "Which key should SOPS use?"))
-			// The card and the Log name the repository and the decision's day in words.
+			// The card leads with the decision's day, and the Log names the repository and that day in words.
 			day := time.Now().UTC().Format("Jan 2")
-			assert.Contains(t, queue, "Your decision of "+day+" goes against this open task")
-			assert.Contains(t, page(started, cookie, "/log").body, "Proposed to close, in "+filepath.Base(repo)+
+			assert.Contains(t, queue, `<p class="lead">Your decision of `+day+` goes against this task.</p>`)
+			logged := page(started, cookie, "/log").body
+			assert.Contains(t, logged, "Proposed to close, in "+filepath.Base(repo)+
 				": Encrypt the secrets into git with SOPS\nIt goes against the decision of "+day+":")
+			// The card is in the Log only once it is answered.
+			assert.NotContains(t, logged, `<header data-kind="close">`)
 
 			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {closing}, "q0": {test.answer}}).status)
 			require.Eventually(t, func() bool {
@@ -5152,6 +5185,7 @@ func TestReviewProposesToCloseAnOpenTaskALaterDecisionGoesAgainst(t *testing.T) 
 				return err == nil && strings.Contains(string(stored), "answer: cancel") == test.closed &&
 					(card(page(started, cookie, "/").body, "Which key should SOPS use?") == "") == test.closed
 			}, patience, tick)
+			assert.Contains(t, page(started, cookie, "/log").body, `<header data-kind="close">`)
 			assert.Empty(t, turns)
 		})
 	}
@@ -5697,7 +5731,7 @@ func TestEachGoalThatIsNotMetBecomesATask(t *testing.T) {
 	_, worker := goalWorker(t, turns)
 	assert.Equal(t, greetingGoal, worker.stdin)
 	tasks := page(started, pair(t, started), "/tasks").body
-	assert.Equal(t, 1, strings.Count(tasks, "<b>"+filepath.Base(repo)+"</b> <span>open</span>"))
+	assert.Equal(t, 1, strings.Count(tasks, "<b>"+filepath.Base(repo)+"</b> <span>working</span>"))
 	assert.Empty(t, turns)
 }
 
@@ -5880,7 +5914,7 @@ func TestTasksPageShowsWhereEachGoalStands(t *testing.T) {
 	}, patience, tick)
 	tasks := page(started, cookie, "/tasks").body
 	assert.Contains(t, tasks, `<p class="answer">The greeting ends with an exclamation mark</p>
-    <header data-state="open"><span>#1</span> <span>open</span></header>`)
+    <header data-state="open"><span>#1</span> <span>working</span></header>`)
 	assert.Contains(t, tasks, `<p class="answer">Each reading is counted</p>
     <header data-state="met"><span></span> <span>met</span></header>`)
 }
