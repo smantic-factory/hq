@@ -187,11 +187,11 @@ func TestWorkTheOrchestratorCannotVouchForGoesToTheUserUnjudged(t *testing.T) {
 	}{
 		{"NothingCommitted", func(*testing.T, string) {}, "Not merged: the work changes nothing, so there is nothing to merge. Accept closes the task as it is.", "go test passes"},
 		{"DiffTooLarge", func(t *testing.T, tree string) {
-			commit(t, tree, "greet.go", "package greet\n\n// "+strings.Repeat("long ", 25<<10)+"\n")
+			commit(t, tree, "greet.go", "package greet\n\n// "+strings.Repeat("long ", 55<<10)+"\n")
 		}, "Not merged: the diff is too large to judge.", "greet.go"},
 		// Git would show a binary file as one line. The judge is given its bytes, which here are too many.
 		{"LargeBinaryFile", func(t *testing.T, tree string) {
-			commit(t, tree, "README.md", strings.Repeat("\x00\x01binary", 20<<10))
+			commit(t, tree, "README.md", strings.Repeat("\x00\x01binary", 40<<10))
 		},
 			"Not merged: the diff is too large to judge.", "- README.md: not a text file"},
 		// What kind of file changed decides this in code, whatever a judge would say. A hidden file is not pushed unread,
@@ -1446,7 +1446,7 @@ func TestWorkWhosePrinciplesHqCannotReadGoesToTheUser(t *testing.T) {
 
 func TestJudgeLookingAgainIsShownItsEarlierReasonAndWhatChanged(t *testing.T) {
 	const turnedDown = `{"meets":false,"nothing_extra":true,"low_risk":true,"certain":true,"why":"greet.go leaves the greeting without punctuation."}`
-	large := func(letter string) string { return strings.Repeat(strings.Repeat(letter, 59)+"\n", 1000) }
+	large := func(letter string) string { return strings.Repeat(strings.Repeat(letter, 59)+"\n", 2000) }
 	for _, test := range []struct {
 		name string
 		// first is what the worker commits before the judge turns it down, and then what it commits after, if anything.
