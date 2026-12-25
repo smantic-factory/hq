@@ -291,6 +291,7 @@ What is different for such a task:
 - A runner cut off for more than ten minutes fails the turn, yet its worker runs on until the runner is back. A Retry in that time puts two workers in one worktree.
 - Anyone the Temporal server takes calls from can run commands as you on every machine with a runner, and read every prompt and diff. Keep it on the tailnet, for those machines only, and have it take calls only with a certificate.
 - A folder that is not a git repository there is refused beside the form, which says to clone it there first and give that folder, with what git said under Details.
+- A machine with no runner is refused beside the form, which says to start `hq`'s runner there as this section says. So is any other machine, when `hq` runs without Temporal.
 
 ### Temporal that checks who calls it
 
@@ -438,7 +439,7 @@ A worker's question links its task's pull request too, while that pull request i
 - After a worker has merged other work in, as when it resolves a conflict, the merge is pushed only if every commit it brought in is on `origin`, or on the fork the work goes to, as another task's open work is. Otherwise the work is not pushed.
 - `hq` does not push work that changes a hidden file or anything in a hidden directory, such as `.github/workflows/`, to the repository itself until you tap Accept. A workflow pushed there runs on GitHub at once with the repository's secrets, so that work comes to you first, because it is not a kind of file that merges without you.
 - On GitHub, accepted work reaches your checkout only when you pull. `hq` leaves the checkout as it is.
-- Once a task has a pull request on GitHub, the Tasks page links it by its number.
+- Once a task has a pull request on GitHub, the Tasks page links to it as "On GitHub", and does not cite its number.
 - For a GitHub repository a person owns and `hq`'s login does not, `hq` pushes to the login's fork of it, which it asks GitHub to make when there is none, and opens the pull request from there. GitHub runs a fork's pull request checks with no secrets and a read-only token, so they run on every change, a workflow included, before the judge or any card. A pull request that is already open keeps the repository it comes from.
 - An organization's repository is never forked, since its code is not the login's to copy, and neither is one the login owns. Their work is pushed to the repository itself.
 - On a private repository, GitHub runs no checks on a fork's pull request until its owner turns on "Run workflows from fork pull requests", under Settings, Actions, General. Leave "Send write tokens to workflows from pull requests" and "Send secrets to workflows from pull requests" off, or a fork's checks get them. Until it is on, the checks never start, and `hq` adds a task to fix CI, with no card.
@@ -594,6 +595,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - On that card, Add raises the budget by as many points as it had, over what the task used, and runs the same turn again. A number you type adds that many instead. Close task ends the task. Other words become the worker's next turn, and the card comes back until you add points.
 - The card leads with what stopped in plain words, such as "The worker's run stopped before it gave a result.", with what went wrong under it.
 - A worker that made no call reads, on its card, "The worker has not read, edited or run anything for 30 minutes", then what it did last. Its phone alert says it has been idle that long and asks whether to run its turn again.
+- Close this task sits apart under the answers, in red, as on a `decision` or `review` card, and ends the task.
 
 #### `proposal`
 
@@ -637,6 +639,7 @@ It writes what it found on the Log page, as a "review of hq's work" entry, and p
 - Each review is told how many of the tasks closed since the last one merged by `hq`'s own rule with no card you answered. The Approve that a task an agent added needs does not count as help. Its entry on the Log page starts with that count, such as "3 of 5 tasks merged with no help from you."
 - Its rules have it propose what raises that count most, and name in its report each closed task whose work a later task had to repair.
 - It is shown the loops' proposals beside its own, with what you did with each.
+- The entry of a review that failed says the review did not run and that the next one reads these tasks too. What went wrong is inside the entry.
 
 ### Loops
 
@@ -649,6 +652,7 @@ Three loops read each repository that has a `goals.md`: one for design and UX, o
 - Each loop reads each commit once. A loop that did not run is logged with the cause `tools`, and reads the same commit at the next run.
 - A repository whose share of the weekly limit is used up is not read.
 - Each read is a `loop` entry on the Log page, with what the loop found.
+- The entry of a loop that did not run says that its next run reads the same commit. What went wrong is inside the entry.
 
 ### A question from another agent
 
@@ -1147,3 +1151,7 @@ The same workflow runs `.github/scripts/check-comments`, which fails on a commen
 One sample repository has a long name with no place to break, so a page that only fits short names fails it too.
 
 The sample has a repository with a goal, so the Tasks page is drawn and checked with its goals. Each heading's first chip or name starts at its edge, and a count sits nearer the list it counts than what is above it.
+
+The sample sets a share on the Workers page, so the Log page is drawn and checked with an entry.
+
+The sample also has a failure card and the card of a task an agent added, so both are drawn and checked.
