@@ -33,13 +33,11 @@ A new test goes in the test file of the code file it tests, after the test close
 
 ## Where page markup goes
 
-The pages are in `pages/`, one file a page, each with its styles beside it. `http.go` reads every file there. A file holds `{{define}}` blocks, or it is itself the template of its file name, as each `.css` and `.js` file is.
+Each page's markup is a file of its own in `pages/`, which `http.go` reads whole. Every page loads the same `pages.css` and `pages.js`, which hq serves as files, so a page runs only hq's own script.
 
-- `page.html`, `page.css` and `page.js`: what every page shares: the head, the tabs, the layout, toasts and the script that renews lists and sends forms.
-- `card.css`: articles, their headers and chips, and the text inside a card on any page. `form.css`: fields and buttons on any page.
-- `queue.html`, `tasks.html`, `workers.html`, `chat.html`, `log.html`, `principles.html`, `pair.html`, and the `.css` of the same name: that page alone. The Queue's cards are in `queue.html`, a task's chips in `tasks.html`.
-
-A style used by one page goes in that page's `.css`, after the rule for the element closest to it. A new `.css` file is also named once in the `<style>` of `page.html`.
+- `pages/page.html`: the head and the tabs every page shares.
+- `pages/queue.html`, `tasks.html`, `workers.html`, `chat.html`, `log.html`, `principles.html` and `pair.html`: that page alone. The Queue's cards are in `queue.html`, a task's chips in `tasks.html`.
+- `pages.css` and `pages.js`: a new rule or function goes after the one for the element closest to it, never at the end of the file.
 
 A header or other line that lists items holds one item a line, so tasks that change different items change different lines. Each item's line starts with `{{-`, which drops the line break before it, so the page reads as before: `{{- if .Model}} <span>{{.Model}}</span>{{end}}`. An item that always shows starts with `{{- " "}}` for its space, and the last line is `{{- ""}}</header>`. Add an item after the one closest to it in meaning, not at the end.
 
@@ -63,7 +61,7 @@ A header or other line that lists items holds one item a line, so tasks that cha
 - A sixth exception, by Tyler's word of 2026-12-22: `hq` closes a task whose pull request GitHub says was merged or closed. It asks GitHub itself, so a forged webhook delivery only has it look.
 - A seventh exception, by Tyler's word of 2026-12-22 ("supervising agents, and chatting with me about tasks", built as "An agent in its own pod"): on a message he sent from a paired device, the orchestrator may answer a card with one of the card's own options or cancel a task, each quoting his words, which Go checks. Allow on a permission, Accept on a review, Approve on a task an agent added, Add task on a proposal and points for a task that used its budget stay his taps. Its chat turns read `hq` through `POST /mcp` with a key of their own, and those tools change nothing.
 - An eighth exception, by Tyler's word of 2026-12-12 ("handle it through using my bitwarden"): `hq` makes a secret in his Bitwarden when a worker asks, with no tap. No one sees its value, and the work of a task that has one merges only on his Accept.
-- A ninth exception, by Tyler's word of 2026-12-12 ("It keeps working until the goal is met"): `hq` closes a task it added for a goal, with its cards, once the goal's check passes, if no worker has started that task.
+- A ninth exception, by Tyler's word of 2026-12-12 ("It keeps working until the goal is met"): `hq` closes a task it added for a goal, with its cards and its pull request, once the goal's check passes.
 - No program `hq` starts gets a secret it does not need: GitHub's token goes to `git` and `gh` alone, Bitwarden's to `bws` alone, and Temporal's client key to none. `hq` keeps its memory unreadable to the other programs of its user.
 - Claude Code's auto mode decides which commands a worker runs. Tyler asked for this. A call it blocks is his card, and only his Allow on a paired device lets it run.
 - `COMMANDMENTS.md`, in Tyler's dotfiles repository, holds his principles, which the orchestrator quotes back to workers. Do not change it unless he asks.

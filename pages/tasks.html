@@ -2,7 +2,7 @@
   {{- with .Turns}} <span>{{.}} {{if eq . 1}}turn{{else}}turns{{end}}</span>{{end}}
   {{- template "spent" .}}
   {{- with .Sent}} <span>sent back {{.}}</span>{{end}}
-  {{- with .Waited}} <span>waited on you {{.Round 1000000000}}</span>{{end}}
+  {{- with .Waited}} <span>waited on you {{elapsed .}}</span>{{end}}
 {{- end}}
 
 {{define "spent"}}{{if .Budget}} <span>used {{points .Total}} of {{points .Budget}} points</span>{{else if .Total}} <span>used {{points .Total}} points</span>{{end}}{{end}}
@@ -31,9 +31,9 @@
     <textarea name="text" required aria-label="New task" placeholder="New task, in your words"></textarea>
     {{if or .Dirs .GitHub}}
     <select name="dir" aria-label="Repository">{{range .Dirs}}<option value="{{.Dir}}">{{.Name}}</option>{{end}}{{with .GitHub}}<optgroup label="On GitHub">{{range .}}<option value="{{.}}">{{.}}</option>{{end}}</optgroup>{{end}}<option value="(another)">Another repository…</option></select>
-    <input name="otherdir" aria-label="Another repository directory" placeholder="/full/path/to/repository" autocapitalize="off" autocomplete="off">
+    <input name="otherdir" aria-label="Another repository: its folder, or owner/name on GitHub" placeholder="Folder, or owner/name on GitHub" autocapitalize="off" autocomplete="off">
     {{else}}
-    <input name="dir" required aria-label="Repository directory" placeholder="/full/path/to/repository" autocapitalize="off" autocomplete="off">
+    <input name="dir" required aria-label="Repository: its folder, or owner/name on GitHub" placeholder="Folder, or owner/name on GitHub" autocapitalize="off" autocomplete="off">
     {{end}}
     {{if .Remote}}
     {{if .Machines}}
@@ -69,7 +69,7 @@
   </details>
 </article>
 {{else}}
-<p class="empty">No open tasks.</p>
+<p class="empty">No open tasks. Add one above, in your own words.</p>
 {{end}}
 </div>
 <details class="closed">
@@ -81,7 +81,7 @@
       {{- " "}}<b>{{.Where}}</b>
       {{- if .Model}} <span>{{.Model}}</span>{{end}}
       {{- template "took" .}}
-      {{- " "}}<span>{{.Answer}}</span>
+      {{- " "}}<span>{{(index $.States .ID).Label}}</span>
       {{- " "}}<time>{{.Answered.Local.Format "Jan 2 15:04"}}</time>
       {{- if .Pull}} <a href="https://github.com/{{.Repo}}/pull/{{.Pull}}">pull request {{.Pull}}</a>{{end}}
       {{- if $.Workflow}} <a href="{{$.Workflow}}{{.ID}}">Workflow</a>{{end}}

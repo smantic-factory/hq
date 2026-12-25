@@ -4,15 +4,7 @@
 {{with .Commandments}}<p class="status">{{.}}</p>{{end}}
 <div id="summary" data-live>{{with .Cards}}<p class="status">{{len .}} waiting on you</p>{{end}}</div>
 {{if .Key}}
-<button id="notify" class="quiet">Turn on notifications</button>
-<script>
-document.getElementById('notify').onclick = async () => {
-  await navigator.serviceWorker.register('/sw.js');
-  const worker = await navigator.serviceWorker.ready;
-  const subscription = await worker.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: {{.Key}}});
-  if (await send('/subscribe', {method: 'POST', body: JSON.stringify({...subscription.toJSON(), origin: location.origin})})) location.reload();
-};
-</script>
+<button id="notify" class="quiet" data-key="{{.Key}}">Turn on notifications</button>
 {{end}}
 <div id="cards" data-live>
 {{range .Cards}}{{$card := .}}
@@ -23,7 +15,7 @@ document.getElementById('notify').onclick = async () => {
     {{- " "}}<time>waiting {{.Waiting}}</time>
   {{- ""}}</header>
   {{if ne .Kind "approval"}}{{with index $.Tasks .Session}}<details class="task"><summary>Task: {{.}}</summary></details>{{end}}{{end}}
-  {{if eq .Kind "permission"}}<pre>{{.Subject}}</pre>
+  {{if eq .Kind "permission"}}{{range .Choices}}<p class="lead">{{.Question}}</p>{{end}}<pre>{{.Subject}}</pre>
   {{else}}<p class="lead">{{.Lead}}</p>
   {{with .Rest}}{{if or (eq $card.Kind "decision") (eq $card.Kind "review")}}<details class="more"><summary>Details</summary><p class="text">{{.}}</p></details>{{else}}<p class="text">{{.}}</p>{{end}}{{end}}
   {{end}}
@@ -35,9 +27,9 @@ document.getElementById('notify').onclick = async () => {
   {{if .Link}}<a class="review" href="{{.Link}}">Review on GitHub</a>{{end}}
   <form method="post" action="/answer">
     <input type="hidden" name="id" value="{{.ID}}">
-    {{if eq .Kind "permission"}}
-    <button name="answer" value="allow">Allow</button>
-    <button name="answer" value="deny" class="quiet">Deny</button>
+    {{if eq .Kind "permission"}}{{range .Choices}}{{range .Options}}
+    <button name="answer" value="{{if eq .Label "Deny"}}deny{{else}}allow{{end}}">{{.Label}}<small>{{.Does}}</small></button>
+    {{end}}{{end}}
     {{else}}
     <button class="enter" tabindex="-1" aria-hidden="true">Send</button>
     {{range $i, $choice := .Choices}}
@@ -60,7 +52,7 @@ document.getElementById('notify').onclick = async () => {
   {{end}}{{end}}{{end}}
 </article>
 {{else}}
-<p class="empty">Nothing is waiting on you.</p>
+<p class="empty">Nothing is waiting on you. Add a task on the Tasks page, and anything it needs from you shows here.</p>
 {{end}}
 </div>
 {{if .Code}}

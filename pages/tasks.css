@@ -1,4 +1,0 @@
-  .closed:not(:has(article)) { display: none; }
-  /* A repository's goals sit one under another in its card, each its words over where it stands. */
-  .goal + .goal { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .goal header { margin-bottom: 0; }

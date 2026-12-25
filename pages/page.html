@@ -5,17 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hq · {{.}}</title>
 <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
-<style>
-{{template "page.css"}}
-{{- template "card.css"}}
-{{- template "form.css"}}
-{{- template "queue.css"}}
-{{- template "tasks.css"}}
-{{- template "workers.css"}}
-{{- template "chat.css"}}
-{{- template "log.css"}}
-{{- template "principles.css" -}}
-</style>
+<link rel="stylesheet" href="/pages.css">
+<script src="/pages.js"></script>
 </head>
 <body data-page="{{.}}">
 {{if ne . "Pair"}}<nav aria-label="Pages">
@@ -27,7 +18,4 @@
   <a href="/principles"{{if eq . "Principles"}} aria-current="page"{{end}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>Principles</a>
 </nav>{{end}}
 <h1>{{.}}</h1>
-<script>
-{{template "page.js" -}}
-</script>
 {{end}}
