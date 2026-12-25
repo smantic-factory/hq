@@ -174,6 +174,8 @@ A device let in through Tailscale is let in for as long as Tailscale says it is 
 
 An address `hq` has no page at says so on a paired device, under the pages' tabs, with a link to the Queue. An unpaired device is shown the pairing form there too.
 
+A form sent, or a terminal app still open, on a device that is no longer paired says so, and how to pair it again.
+
 ## Sign in with Tailscale
 
 With `-tailscale <name>`, `hq` joins your tailnet as a machine of that name. On its HTTPS address, Tailscale tells it which user each device belongs to. A device of the user who signed `hq`'s machine in is let in at once, with no code and no cookie. That is every phone, laptop or Chromebox signed in to Tailscale as you. Any other user's device, a tagged machine or a shared one gets the pairing form, and only a code lets it in. The port `hq` listens on still lets in a paired device only.
@@ -517,6 +519,7 @@ On the Queue page and in `hq-tui`, each card says on its own what it is about an
 - A character in a card's text that would change how the rest is drawn shows as a mark: a control character as its picture, such as ␛ for an escape, and one that turns text around by its code, such as <U+202E>. So text from a worker or an agent cannot hide what the card asks, or act on your terminal. In `hq-tui` an answer shows so too, and goes back as the card gave it.
 - A card shows a worker's text as it is, so each worker is asked to write its report and its questions in plain sentences with no Markdown.
 - A `failure` card leads with what stopped. What went wrong, in the words of what failed, follows under Details.
+- A worker, the orchestrator that sums up a card or asks about a task, and the Chat page's replies never cite a pull request or its number to you: each says what the work does or will do.
 
 #### `question`
 
@@ -738,6 +741,8 @@ When `hq` cannot be reached, the status line says so and that the cards may be o
 Started while `hq` cannot be reached, `hq-tui` with a device cookie asks for its passphrase and says that `hq` has not sent its cards yet, then shows them once it answers. With no cookie it says `hq` could not be reached and to run it again once `hq` answers, and asks for no passphrase, even with a pairing code, which stays good.
 
 Close task, and Cancel on an `approval` card, sit apart below the box for your own answer, in red, as on the Queue page. Enter on it asks once more: Enter again closes the task, and any other key keeps it.
+
+The line under the panes, where `hq-tui` says what happened, wraps when it is longer than the screen is wide, so a refusal keeps what to do next. The panes give up the rows it takes.
 
 ### Merging
 
@@ -969,6 +974,8 @@ A page with nothing to show says what you can do, such as "No open tasks. Add on
 What failed, in its own words, follows "What went wrong:" under Details, wherever a page shows it: on a refused form, a failure card, a failed reply on the Chat page, the Queue's line about your commandments and the Workers page.
 
 While a form waits on `hq`, as the essay does for minutes, its buttons dim, so a tap shows it was taken.
+
+When `hq` cannot read or write its own files, as on a full disk, a form says so beside it and a page says so under its heading, with the tabs still there: try again, and if it fails again, what went wrong says what to fix on `hq`'s machine.
 
 Each worktree is a clone made with `git clone --no-local`, so it shares no git folder and no object file with the repository. `hq` runs its own git in the repository only, and reads a worker's commit by fetching it from the worktree, which runs none of the hooks or settings a worker can put in the worktree's git folder. git runs inside a worktree only where its worker runs: to make it, to see whether the worker left files uncommitted, and to leave a conflict open. With `-workers`, that is the workers' container, so nothing a worker writes in its worktree runs in `hq`'s.
 
