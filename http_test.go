@@ -1901,7 +1901,7 @@ func called(t *testing.T, started site, id, tool, input string) {
 	require.Equal(t, http.StatusNoContent, got.status)
 }
 
-const quietNote = "The worker has made no call for "
+const quietNote = "The worker has not read, edited or run anything for "
 
 func TestWorkerThatGoesQuietGetsACardWhoseAnswerRunsItsTurnAgain(t *testing.T) {
 	for _, test := range []struct {
@@ -1923,11 +1923,11 @@ func TestWorkerThatGoesQuietGetsACardWhoseAnswerRunsItsTurnAgain(t *testing.T) {
 			require.Equal(t, http.StatusSeeOther, tap(started, cookie, url.Values{"id": {waitForCard(t, started, cookie, "Which mark should the greeting end with?")}, "q0": {"Period"}}).status)
 			run := next(t, turns)
 			called(t, started, id, "Read", `{"file_path":"/work/greet.go"}`)
-			waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: Reading greet.go")
+			waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "What it did last: Reading greet.go")
 			// A call means it is at work: the card goes, and comes back once it is quiet again.
 			called(t, started, id, "Bash", `{"command":"go test ./...","description":"Run the tests"}`)
-			require.Eventually(t, func() bool { return card(page(started, cookie, "/").body, "Its last call: Reading greet.go") == "" }, patience, tick)
-			quiet := waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: Run the tests")
+			require.Eventually(t, func() bool { return card(page(started, cookie, "/").body, "What it did last: Reading greet.go") == "" }, patience, tick)
+			quiet := waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "What it did last: Run the tests")
 			assert.Contains(t, page(started, cookie, "/").body, `<button name="q0" value="Retry">Retry<small>Stops the worker and runs the same turn again.</small></button>`)
 
 			test.form.Set("id", quiet)
@@ -1948,9 +1948,13 @@ func TestQuietCardGoesWhenTheTurnEnds(t *testing.T) {
 	turns := agents(t)
 	started := start(t, t.TempDir(), t.TempDir(), "-quiet", "100ms")
 	cookie := pair(t, started)
+	device := newPhone(t, http.StatusCreated)
+	require.Equal(t, http.StatusNoContent, subscribe(started, cookie, device.subscription()).status)
 	id := assign(t, started, cookie, greeting, repository(t))
 	run := begin(t, turns, id)
-	waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "Its last call: none in this turn")
+	waitForCard(t, started, cookie, `<p class="lead">`+quietNote+"under a second.</p>", "What it did last: nothing yet in this turn")
+	require.Eventually(t, func() bool { return len(device.received()) == 1 }, patience, tick)
+	assert.Equal(t, "The worker has been idle for under a second: should hq run its turn again?", device.open(t, device.received()[0].body)["body"])
 
 	run.print <- typed(doneResult)
 
@@ -4010,7 +4014,7 @@ func TestEssayThatCannotBeWrittenKeepsNothing(t *testing.T) {
 		wantStatus int
 		wantErr    string
 	}{
-		{name: "no principles", wantStatus: http.StatusBadRequest, wantErr: "there are no principles to write about"},
+		{name: "no principles", wantStatus: http.StatusBadRequest, wantErr: "there are no principles to write about. State one on the Chat page first"},
 		{name: "a run that fails", principle: true, wantStatus: http.StatusInternalServerError, wantErr: "The orchestrator did not write the essay. Tap the button to try again. What went wrong: "},
 		{name: "an empty essay", principle: true, print: typed(`{"essay":" \n"}`), wantStatus: http.StatusInternalServerError, wantErr: "the essay is empty"},
 	} {
@@ -4273,8 +4277,9 @@ func TestShareIsSetForEachRepositoryOnTheWorkersPage(t *testing.T) {
 
 	assert.Contains(t, page(started, cookie, "/workers").body, fmt.Sprintf(row, "12.5", "12.5"))
 	log := page(started, cookie, "/log").body
-	assert.Contains(t, log, "<span>share</span> <span>by you</span>")
-	assert.Contains(t, log, `<p class="answer">12.5</p>`)
+	assert.Contains(t, log, "<span>budget</span> <span>by you</span>")
+	assert.Contains(t, log, `<p class="answer">12.5%</p>`)
+	assert.Contains(t, page(started, cookie, "/log?q=budget").body, "<span>budget</span> <span>by you</span>")
 	// Setting it again replaces it.
 	require.Equal(t, http.StatusSeeOther, allot(started, cookie, repo, "12.5", "20").status)
 	assert.Contains(t, page(started, cookie, "/workers").body, fmt.Sprintf(row, "20", "20"))
@@ -4287,7 +4292,9 @@ func TestShareIsSetForEachRepositoryOnTheWorkersPage(t *testing.T) {
 	// Left empty, the repository has no share and its workers run with no cap.
 	require.Equal(t, http.StatusSeeOther, allot(started, cookie, repo, "20", "").status)
 	assert.Contains(t, page(started, cookie, "/workers").body, fmt.Sprintf(row, "", ""))
-	assert.Contains(t, page(started, cookie, "/log").body, "No share of the weekly limit for the workers in "+filepath.Base(repo)+": they run with no cap.")
+	log = page(started, cookie, "/log").body
+	assert.Contains(t, log, `<p class="answer">No cap</p>`)
+	assert.Contains(t, log, "No share of the weekly limit for the workers in "+filepath.Base(repo)+": they run with no cap.")
 }
 
 func TestShareFormIsValidated(t *testing.T) {
@@ -4333,11 +4340,11 @@ func TestWorkersPageSaysNoOtherMachineIsReachableWithoutTemporal(t *testing.T) {
 	workers := page(started, cookie, "/workers").body
 	assert.Contains(t, workers, "<header><b>"+host+"</b> <span>this machine</span></header>")
 	assert.Contains(t, workers, "Workers run on this machine only. To run them on other machines too, set hq up with Temporal, as its README says.")
-	assert.Contains(t, workers, "<b>0</b> agents working</p>")
+	assert.Contains(t, workers, `<p class="status">0 agents working</p>`)
 
 	begin(t, turns, assign(t, started, cookie, "First task", repository(t)))
 
-	assert.Contains(t, page(started, cookie, "/workers").body, "<b>1</b> agent working</p>")
+	assert.Contains(t, page(started, cookie, "/workers").body, `<p class="status">1 agent working</p>`)
 }
 
 func TestWorkersPageShowsWhoIsWorkingBeforeTheMachines(t *testing.T) {
@@ -4349,7 +4356,7 @@ func TestWorkersPageShowsWhoIsWorkingBeforeTheMachines(t *testing.T) {
 	workers := page(started, cookie, "/workers").body
 
 	// How many agents work, and on what, come first. The machines they run on come after.
-	count, task, machine := strings.Index(workers, "<b>1</b> agent working"), strings.Index(workers, "First task"), strings.Index(workers, "<span>this machine</span>")
+	count, task, machine := strings.Index(workers, `<p class="status">1 agent working`), strings.Index(workers, "First task"), strings.Index(workers, "<span>this machine</span>")
 	require.NotEqual(t, -1, count)
 	assert.Less(t, count, task)
 	assert.Less(t, task, machine)
@@ -4369,13 +4376,13 @@ func TestWorkersPageListsTheRunnersOnEachMachinesQueue(t *testing.T) {
 	runner(t, address, "lime")
 	begin(t, turns, delegate(t, started, cookie, "First task", repo, "lime"))
 
-	// A runner's identity in Temporal is its process id and host name.
+	// A runner is named by the host it runs on, and says when it last asked for work.
 	host, err := os.Hostname()
 	require.NoError(t, err)
 	workers = page(started, cookie, "/workers").body
-	assert.Regexp(t, `<header><b>lime</b> <span>1 runner</span></header>\n    <p class="doing">\d+@`+regexp.QuoteMeta(host)+`@</p>`, workers)
+	assert.Regexp(t, `<header><b>lime</b> <span>1 runner</span></header>\n    <p class="about">On `+regexp.QuoteMeta(host)+`, last asked for work [a-z0-9 ]+ ago\.</p>`, workers)
 	// Its transcript is on that machine, so what the agent is doing is not known here.
-	assert.Contains(t, workers, "<b>1</b> agent working</p>")
+	assert.Contains(t, workers, `<p class="status">1 agent working</p>`)
 	assert.Contains(t, workers, "First task</p>\n    <p class=\"doing\">Thinking</p>")
 }
 
@@ -4439,7 +4446,7 @@ func TestWorkersPageShowsWhatEachWorkingAgentIsDoing(t *testing.T) {
 	begin(t, turns, third)
 	// The Workers page lists every task that holds a worker, with its text.
 	workers := page(started, cookie, "/workers").body
-	assert.Contains(t, workers, "<b>3</b> agents working")
+	assert.Contains(t, workers, `<p class="status">3 agents working`)
 	assert.Contains(t, workers, "<span>#1</span> <b>"+filepath.Base(repo)+"</b></header>\n    <p class=\"answer\">First task</p>\n    <p class=\"doing\">Thinking</p>")
 	assert.Contains(t, workers, "<span>#2</span> <b>"+filepath.Base(repo)+"</b></header>\n    <p class=\"answer\">Second task</p>\n    <p class=\"doing\">Thinking</p>")
 	assert.Contains(t, workers, "<span>#3</span> <b>"+filepath.Base(repo)+"</b></header>\n    <p class=\"answer\">Third task</p>\n    <p class=\"doing\">Thinking</p>")
@@ -4501,7 +4508,7 @@ func TestWorkersPageSaysAnAgentWaitsOnTheUserAsTheTasksPageDoes(t *testing.T) {
 
 	// The first task's agent holds its slot, but it waits on the user's answer, not on its own work.
 	workers := page(started, cookie, "/workers").body
-	assert.Contains(t, workers, "<b>1</b> agent working, <b>1</b> waiting on you</p>")
+	assert.Contains(t, workers, `<p class="status">1 agent working, 1 waiting on you</p>`)
 	assert.Contains(t, workers, `<header data-state="waiting"><span>#1</span> <b>`+filepath.Base(repo)+"</b> <span>waiting on you</span></header>\n"+
 		"    <p class=\"answer\">First task</p>\n    \n  </article>")
 	assert.Contains(t, workers, "Second task</p>\n    <p class=\"doing\">Thinking</p>")
@@ -4512,7 +4519,7 @@ func TestWorkersPageSaysAnAgentWaitsOnTheUserAsTheTasksPageDoes(t *testing.T) {
 
 	// Once answered, the agent is at work again.
 	workers = page(started, cookie, "/workers").body
-	assert.Contains(t, workers, "<b>2</b> agents working</p>")
+	assert.Contains(t, workers, `<p class="status">2 agents working</p>`)
 	assert.NotContains(t, workers, "waiting on you")
 }
 
@@ -4829,7 +4836,7 @@ func TestReviewOfClosedTasksProposesTasksForTheUserToAdd(t *testing.T) {
 	assert.NotContains(t, queue, "Somewhere new")
 	assert.NotContains(t, queue, "Fourth")
 	log := page(started, cookie, "/log").body
-	assert.Contains(t, log, "<b>all repositories</b> <span>evaluation</span> <span>by the orchestrator</span>")
+	assert.Contains(t, log, "<b>all repositories</b> <span>review of hq&#39;s work</span> <span>by the orchestrator</span>")
 	assert.Contains(t, log, "Tasks are canceled before their first turn ends.")
 	assert.Equal(t, 1, strings.Count(log, "<article>"))
 	// What the proposal says should stop shows on its card and in the review's entry, and is no part of the task's text.
@@ -5128,7 +5135,7 @@ func TestReviewRunsAtTheUsersTap(t *testing.T) {
 
 	log := page(started, cookie, "/log").body
 	assert.NotContains(t, log, `class="notice"`)
-	assert.Contains(t, log, "<b>all repositories</b> <span>evaluation</span> <span>by the orchestrator</span>")
+	assert.Contains(t, log, "<b>all repositories</b> <span>review of hq&#39;s work</span> <span>by the orchestrator</span>")
 	assert.Contains(t, log, "One task, canceled.")
 	// The task it reviewed is not reviewed again, once that review lets go.
 	require.Eventually(t, func() bool { return await(t, reviewNow(started, cookie)).status == http.StatusConflict }, patience, tick)
@@ -5308,7 +5315,7 @@ func TestReviewThatFailsIsLoggedAndItsTasksAreReviewedNextTime(t *testing.T) {
 	again := next(t, turns)
 	assert.Contains(t, again.stdin, "Your last report: none, this is the first review.")
 	assert.Contains(t, again.stdin, "closed cancel by device")
-	assert.Contains(t, page(started, cookie, "/log").body, "<span>evaluation</span> <span>by the orchestrator</span> <span>a tool failed</span>")
+	assert.Contains(t, page(started, cookie, "/log").body, "<span>review of hq&#39;s work</span> <span>by the orchestrator</span> <span>a tool failed</span>")
 	assert.Contains(t, page(started, cookie, "/log").body, "The review did not run: claude: exit status 22")
 	again.print <- typed(`{"report":"Nothing recurs.","proposals":[]}`)
 
@@ -5445,7 +5452,7 @@ func TestReviewProposesToCloseAnOpenTaskALaterDecisionGoesAgainst(t *testing.T) 
 				return err == nil && strings.Contains(string(stored), "answer: cancel") == test.closed &&
 					(card(page(started, cookie, "/").body, "Which key should SOPS use?") == "") == test.closed
 			}, patience, tick)
-			assert.Contains(t, page(started, cookie, "/log").body, `<header data-kind="close">`)
+			assert.Contains(t, page(started, cookie, "/log").body, `<header data-kind="close"><b>`+filepath.Base(repo)+`</b> <span>closing a task</span>`)
 			assert.Empty(t, turns)
 		})
 	}

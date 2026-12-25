@@ -1630,8 +1630,10 @@ func (s *server) artifact(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", info.ModTime(), file)
 }
 
-// causeWords says each cause in a few plain words, on the Log page's entries and its filter.
-var causeWords = map[string]string{
+// logWords says each cause, and each kind of entry whose name is not the user's word, in a few plain words, on the Log
+// page's entries, its filter and its search.
+var logWords = map[string]string{
+	evaluation: "review of hq's work", closing: "closing a task", "share": "budget",
 	leftUncommitted: "work left uncommitted", conflicted: "conflict", movedOn: "branch moved",
 	heldByRule: "held by a rule", judgedNo: "judge said no", toolFailed: "a tool failed", pushFailed: "push failed",
 	checksFailed: "checks failed", mergeRefused: "GitHub refused the merge", budgetSpent: "share used",
@@ -1699,7 +1701,7 @@ func (s *server) logPage(w http.ResponseWriter, r *http.Request) {
 		Words        map[string]string
 		Newer, Older string
 		Reviewed     string
-	}{entries[from:min(from+logged, len(entries))], number, query, cause, causes, causeWords, newer, older, reviewed})
+	}{entries[from:min(from+logged, len(entries))], number, query, cause, causes, logWords, newer, older, reviewed})
 }
 
 // searched keeps the entries that, or whose task's number and first line, hold every word of query, in any letter case.
@@ -1715,7 +1717,7 @@ func searched(entries, tasks []entry, query string) []entry {
 				task = "#" + strconv.Itoa(number[e.Session]) + "\n" + title[e.Session]
 			}
 			return !strings.Contains(strings.ToLower(strings.Join(
-				[]string{e.Where(), e.Kind, e.By, e.Cause, causeWords[e.Cause], e.Answer, e.Subject, task},
+				[]string{e.Where(), e.Kind, logWords[e.Kind], e.By, e.Cause, logWords[e.Cause], e.Answer, e.Subject, task},
 				"\n",
 			)), word)
 		})
@@ -1846,7 +1848,7 @@ func (s *server) revise(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		case document == "" && len(stated) == 0:
-			http.Error(w, "there are no principles to write about", http.StatusBadRequest)
+			http.Error(w, "there are no principles to write about. State one on the Chat page first", http.StatusBadRequest)
 			return
 		// An essay on these same words is kept, so a form sent twice writes it once.
 		case !current:
@@ -2193,35 +2195,10 @@ func (s *server) workerPage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	slices.SortFunc(working, func(a, b agent) int { return a.Number - b.Number })
-	// The other machines are the one -workers names and those tasks have named.
-	// Temporal says which runners poll each one's queue.
-	type machine struct {
-		Name    string
-		Pool    bool
-		Runners []string
-	}
 	var others []machine
 	var unreached error
 	if s.temporal != nil {
-		names := machines(tasks)
-		if s.pool != "" {
-			names = append([]string{s.pool}, slices.DeleteFunc(names, func(name string) bool { return name == s.pool })...)
-		}
-		asking, stop := context.WithTimeout(r.Context(), describeTimeout)
-		defer stop()
-		for _, name := range names {
-			// A runner takes commands only, so it polls for activities alone.
-			queue, err := s.temporal.DescribeTaskQueue(asking, name, enums.TASK_QUEUE_TYPE_ACTIVITY)
-			if err != nil {
-				others, unreached = nil, err
-				break
-			}
-			found := machine{Name: name, Pool: name == s.pool}
-			for _, poller := range queue.GetPollers() {
-				found.Runners = append(found.Runners, poller.GetIdentity())
-			}
-			others = append(others, found)
-		}
+		others, unreached = s.runners(r.Context(), tasks)
 	}
 	// shared is one repository with its share of the weekly limit as the user typed it.
 	type shared struct {
@@ -2256,6 +2233,44 @@ func (s *server) workerPage(w http.ResponseWriter, r *http.Request) {
 		cmp.Or(host, "this machine"), s.temporal != nil, others, unreached, working, busy, len(working) - busy, budgets,
 		s.history,
 	})
+}
+
+// machine is another machine that runs workers, with the runners Temporal says poll its queue.
+type machine struct {
+	Name    string
+	Pool    bool
+	Runners []string
+}
+
+// runners lists the other machines, the one -workers names first and then those tasks have named, each with its runners
+// named by host and when each last asked for work.
+func (s *server) runners(ctx context.Context, tasks []entry) ([]machine, error) {
+	names := machines(tasks)
+	if s.pool != "" {
+		names = append([]string{s.pool}, slices.DeleteFunc(names, func(name string) bool { return name == s.pool })...)
+	}
+	asking, stop := context.WithTimeout(ctx, describeTimeout)
+	defer stop()
+	var others []machine
+	for _, name := range names {
+		// A runner takes commands only, so it polls for activities alone.
+		queue, err := s.temporal.DescribeTaskQueue(asking, name, enums.TASK_QUEUE_TYPE_ACTIVITY)
+		if err != nil {
+			return nil, err
+		}
+		found := machine{Name: name, Pool: name == s.pool}
+		// A runner's identity is its process id and host, as pid@host@, which the page shows as the host alone.
+		for _, poller := range queue.GetPollers() {
+			_, host, _ := strings.Cut(strings.TrimSuffix(poller.GetIdentity(), "@"), "@")
+			said := "On " + cmp.Or(host, poller.GetIdentity())
+			if asked := poller.GetLastAccessTime(); asked != nil {
+				said += ", last asked for work " + elapsed(time.Since(asked.AsTime())) + " ago"
+			}
+			found.Runners = append(found.Runners, said+".")
+		}
+		others = append(others, found)
+	}
+	return others, nil
 }
 
 // assign takes the Tasks page's forms: a new task, or the cancel of an open one.
