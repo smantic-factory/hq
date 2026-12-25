@@ -248,6 +248,8 @@ The count of open tasks sits just above their list, under the form, nearer to th
 
 An open task's time reads "added", such as "added Dec 24 12:00", so it is not taken for how long it has had its state. A closed task's time follows how it ended, and is when it ended.
 
+The form names each box above it, "What you want" and "Repository", and "Machine" with `-temporal`, as `hq-tui` names them, so a box says what it is for once you have typed in it.
+
 ### A task as a workflow
 
 With `-temporal`, every task is a Temporal workflow named `task/<task id>`, whether it runs beside `hq` or on another machine. The workflow holds where the task stands: at a worker's turn, at the settling of its result, or waiting on your card. Each of those is one step, which `hq` carries out.
@@ -1163,3 +1165,5 @@ The sample has a repository with a goal, so the Tasks page is drawn and checked 
 The sample sets a share on the Workers page, so the Log page is drawn and checked with an entry.
 
 The sample also has a failure card and the card of a task an agent added, so both are drawn and checked.
+
+axe-core does not measure the hint words in a box, which are the only words some boxes show, such as "Something else". The test measures each against its box and fails under 4.5 to 1. They are drawn in the same grey as other quiet text.
