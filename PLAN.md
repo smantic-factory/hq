@@ -424,6 +424,7 @@ One line for each piece. A new piece is a new line at the end.
 - The orchestrator's rules for reading a task and for answering a worker's question say that the order work lands in is no choice of his: an answer that builds on open work changes when the task lands, not what it builds. On 2026-12-25 the wallet's README task put to him whether to describe the commands still in open work.
 - A conflict with newer work and checks that could not run go back to the worker uncounted, so neither brings work to him or to a task that fixes `hq`'s process. On 2026-12-25 #99, #104 and #106 of the wallet run reached him as conflicts counted as send-backs. With no card left holding an open merge, `hq` no longer undoes one on an answer.
 - A `.gitignore` outside a hidden folder is pushed and merges as an ordinary file does, once the judge passes it. On 2026-12-25 four reviews of the wallet, #100 among them, waited on him only for `apps/wallet/.gitignore`.
+- A tailnet connection that its device reset before `hq` read it lets no device in and leaves `hq` serving, as such a connection has no address left. On 2026-12-26 one crashed `hq` in an image build on ripper.
 
 ### Tests
 
@@ -603,6 +604,7 @@ His decisions of 2026-12-20, in this order. Each step is proven on ripper with a
 - A decision card's lead calls each answer by its own words. On 2026-12-25 a card whose one answer ended its task led with what Yes does, and no answer was called Yes.
 - **It runs on your cluster, not on GitHub Actions** reaches CI: every job of `hq`'s workflows runs in a pod on ripper, and GitHub still starts each run, so the checks `hq` reads are the same Actions runs. The image is built there with kaniko and pushed to the cluster's registry over the cluster's network, so no push crosses the tailnet, where it failed on DNS. A job runs in a namespace of its own, apart from the runners' GitHub key, with no token and no way to the cluster's API, the tailnet or the home network (homelab's `docs/runners.md`).
 - At the review of 2026-12-25, 9:23 PM, all three loops read `hq` and each proposed an idea. Bank's wallet's three failed that night, as the workers' disk was full of Go's build cache, which homelab now sweeps of what no build used for six hours.
+- **It runs on your cluster** is proven on ripper on 2026-12-26: `hq`'s lint, govulncheck and image jobs run there, main's build pushed `hq:main-dbf2f0b-1798294980` to the cluster's registry at 8:28 AM, and Flux deployed it. The jobs of his six other repositories with workflows, homelab, bank, txfee.io, pantry, blog and vanityurls, run there too, each from runners of its own. `hq`'s checks then waited up to 25 minutes for one of three runners, so it may run six jobs at once, each with at most 4 of ripper's 32 CPUs, as GitHub's runners gave.
 
 ### Smaller pieces
 
