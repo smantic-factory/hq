@@ -19,7 +19,7 @@ jobs:
     runs-on: ripper
     container: golang:1.27.5-bookworm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # check-comments is Python, which the base lacks.
       - run: apt-get update -qq && apt-get install -qq -y --no-install-recommends python3 > /dev/null
       # The version hq's image installs, so CI and a worker read .golangci.yml the same way.
@@ -28,4 +28,4 @@ jobs:
           version: v2.15.0
           install-only: true
       # The steps of CI's script that image.yml does not run, beside it.
-      - run: .github/scripts/ci lint comments deadcode
+      - run: .github/scripts/ci lint comments pins deadcode
